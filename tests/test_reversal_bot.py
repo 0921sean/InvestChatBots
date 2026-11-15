@@ -133,3 +133,21 @@ def test_is_common_stock_filters_etf(monkeypatch):
     assert rb._is_common_stock("AAPL") is True
     assert rb._is_common_stock("NVDU") is False
     assert rb._is_common_stock("ZZZZ") is False   # 조회 실패 → 제외
+
+
+def test_baseline_dates_includes_last_completed_session():
+    """(#257) 기준선은 가장 최근 완결 세션을 포함한 직전 20거래일 — 하루 밀리면 안 된다."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    dates = [f"2026-10-{d:02d}" for d in range(1, 23)]            # 22개(달력 무관, 순서만 중요)
+    # 장 마감 후(17:10 ET) 실행: 마지막 일봉(10-22)이 방금 끝난 세션 → 포함
+    after = rb._baseline_dates(dates, datetime(2026, 10, 22, 17, 10, tzinfo=et))
+    assert len(after) == 20 and after[-1] == "2026-10-22" and after[0] == "2026-10-03"
+    # 주말 실행(일요일 17:10 ET): 마지막 일봉은 금요일 → 포함
+    wk = rb._baseline_dates(dates, datetime(2026, 10, 25, 17, 10, tzinfo=et))
+    assert wk[-1] == "2026-10-22" and len(wk) == 20
+    # 장중 수동 실행: 진행 중인 당일 일봉은 제외
+    mid = rb._baseline_dates(dates, datetime(2026, 10, 22, 11, 0, tzinfo=et))
+    assert mid[-1] == "2026-10-21" and len(mid) == 20
+
