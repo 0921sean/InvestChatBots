@@ -107,6 +107,20 @@ def _or15_volume(sym: str, date_str: str) -> float | None:
     return vol if seen >= 5 else None     # 봉 5개 미만이면 판정 불가
 
 
+def _baseline_dates(trade_dates: list[str], now_et: datetime | None = None) -> list[str]:
+    """개장 15분 거래량 기준선에 쓸 거래일 — 다음 진입일 직전 20거래일(가장 최근 완결 세션 포함).
+
+    (#257) 종전에는 [-21:-1] 로 가장 최근 완결 세션(진입일 기준 '어제')을 빼먹었다. 스크리닝은
+    장 마감 후에 돌므로 마지막 일봉 = 방금 끝난 세션이고, 검증 규칙(직전 20거래일 평균)은 그 날을
+    포함한다. 빼먹으면 어제 거래량이 터진 종목이 오늘도 '급증'으로 판정된다.
+    장 마감(16:00 ET) 전에 수동 실행된 경우에만 진행 중인 당일 일봉을 제외한다."""
+    now_et = now_et or datetime.now(ET)
+    dates = list(trade_dates)
+    if dates and dates[-1] == now_et.strftime("%Y-%m-%d") and (now_et.hour, now_et.minute) < (16, 0):
+        dates = dates[:-1]
+    return dates[-RVOL_BASE_DAYS:]
+
+
 def _is_common_stock(sym: str) -> bool:
     """후보 종목유형 검사(#247) — 프리즈 전략 '보통주만'. universe CSV에 ETF가 섞여 들어온
     사고(NVDU·NVDL, 2026-11-09)의 재발 방지. 판정 불가 시 보수적으로 제외(fail-closed)."""
@@ -153,9 +167,10 @@ def nightly_screen():
     logger.info(f"반전봇: 낙폭 후보 {len(cands)}개 — 분봉 기준선 수집")
 
     trade_dates = [c["date"] for c in toss.get_daily_candles("AAPL", count=RVOL_BASE_DAYS + 2)]
+    base_dates = _baseline_dates(trade_dates)
     for c in cands:
         vols = []
-        for d in trade_dates[-RVOL_BASE_DAYS - 1:-1]:      # 오늘 제외 직전 20거래일
+        for d in base_dates:                               # 최근 완결 세션 포함 직전 20거래일(#257)
             v = _or15_volume(c["symbol"], d)
             if v is not None and v > 0:
                 vols.append(v)
