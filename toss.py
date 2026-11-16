@@ -4,6 +4,7 @@ yfinance는 429 rate limit에 자주 막혀(라이브 장애 이력) 시세 소�
 자격증명은 형제 폴더 InvestData/.env(TOSS_CLIENT_ID/SECRET)에서 읽는다 — 이 레포엔 키를 두지 않는다.
 
 - 토큰: client_credentials, 만료 60초 전까지 캐시(스레드 안전)
+  · TOSS_TOKEN_CACHE 지정 시 같은 앱키를 쓰는 형제 프로젝트와 토큰 파일을 공유(#261)
 - 시세: GET /api/v1/candles (interval=1d, before=ET 앵커) → 최신 봉 closePrice
 - 레이트리밋: MARKET_DATA_CHART 5 TPS 규정 → 보수적으로 4 TPS로 간격 제어
 """
@@ -23,6 +24,11 @@ API = "https://openapi.tossinvest.com"
 CRED_PATH = os.getenv("TOSS_ENV_PATH", os.path.expanduser(
     "~/Desktop/CSB/MyApps/InvestData/.env"))
 _MIN_INTERVAL = float(os.getenv("TOSS_MIN_INTERVAL", "0.22"))   # ~4.5 TPS (한도 6 TPS 대비 여유)
+# 토큰 공유 캐시(#261) — 토스는 앱당 활성 토큰이 1개라, 같은 앱키를 쓰는 형제 프로젝트와 각자
+# 발급하면 서로의 토큰을 무효화한다(401 token-revoked). 파일({"tok", "exp": 만료 epoch초})을 지정하면
+# 발급 전에 그 파일을 먼저 읽고, 새로 발급하면 거기에 쓴다. 미지정(기본) = 기존 동작(메모리 캐시만).
+TOKEN_CACHE = os.path.expanduser(os.getenv("TOSS_TOKEN_CACHE", ""))
+_AUTH_RETRIES = 3 if TOKEN_CACHE else 1                          # 401 재시도 횟수
 
 _lock = threading.Lock()
 _token = None
@@ -60,11 +66,49 @@ def available() -> bool:
     return bool(cid and csec)
 
 
-def _get_token():
-    """액세스 토큰(캐시). 실패 시 None."""
+def _cache_read(stale=None):
+    """공유 캐시 파일의 유효 토큰 → (토큰, 남은 초). 미지정·없음·만료 임박·stale 과 같으면 None."""
+    if not TOKEN_CACHE:
+        return None
+    try:
+        with open(TOKEN_CACHE) as f:
+            c = json.load(f)
+        left = float(c["exp"]) - time.time()
+        if c["tok"] and c["tok"] != stale and left > 60:
+            return c["tok"], left
+    except Exception:
+        pass
+    return None
+
+
+def _cache_write(tok, ttl):
+    """새로 발급한 토큰을 공유 캐시에 기록(원자적 교체). 실패해도 시세 조회는 계속한다."""
+    if not TOKEN_CACHE:
+        return
+    try:
+        tmp = f"{TOKEN_CACHE}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({"tok": tok, "exp": time.time() + ttl}, f)
+        os.replace(tmp, TOKEN_CACHE)
+    except Exception as e:
+        logger.debug(f"토스 토큰 캐시 기록 실패: {e}")
+
+
+def _get_token(stale=None):
+    """액세스 토큰(캐시). 실패 시 None.
+
+    stale = 방금 401 을 받은 토큰. 그 토큰은 버리되, 그 사이 다른 스레드나 (공유 캐시를 쓰는) 다른
+    프로세스가 이미 새 토큰을 받아 뒀으면 재발급하지 않고 그것을 쓴다 — 각자 재발급하면 새 토큰이
+    서로를 무효화하는 연쇄가 생긴다."""
     global _token, _expires_at
     with _lock:
+        if stale is not None and _token == stale:
+            _token, _expires_at = None, 0.0
         if _token and time.monotonic() < _expires_at - 60:
+            return _token
+        hit = _cache_read(stale)
+        if hit:
+            _token, _expires_at = hit[0], time.monotonic() + hit[1]
             return _token
         cid, csec = _creds()
         if not (cid and csec):
@@ -77,7 +121,9 @@ def _get_token():
             with urllib.request.urlopen(req, timeout=20) as r:
                 js = json.loads(r.read().decode())
             _token = js["access_token"]
-            _expires_at = time.monotonic() + int(js.get("expires_in", 3600))
+            ttl = int(js.get("expires_in", 3600))
+            _expires_at = time.monotonic() + ttl
+            _cache_write(_token, ttl)
             return _token
         except Exception as e:
             logger.warning(f"토스 토큰 발급 실패: {e}")
@@ -111,31 +157,24 @@ def _api_get(path, params, timeout=20):
     tok = _get_token()
     if not tok:
         return None
-    _throttle()
     url = API + path + "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}",
-                                               "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        if e.code == 401:                      # 토큰 만료 → 1회 재발급 후 재시도
-            globals()["_token"] = None
-            tok = _get_token()
-            if tok:
-                _throttle()
-                req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}",
-                                                           "Accept": "application/json"})
-                try:
-                    with urllib.request.urlopen(req, timeout=timeout) as r:
-                        return json.loads(r.read().decode())
-                except Exception:
-                    return None
-        logger.debug(f"토스 API {e.code}: {path}")
-        return None
-    except Exception as e:
-        logger.debug(f"토스 API 실패 {path}: {e}")
-        return None
+    for attempt in range(_AUTH_RETRIES + 1):
+        _throttle()
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}",
+                                                   "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and attempt < _AUTH_RETRIES:   # 토큰 만료·무효화 → 새 토큰으로 재시도
+                tok = _get_token(stale=tok)
+                if tok:
+                    continue
+            logger.debug(f"토스 API {e.code}: {path}")
+            return None
+        except Exception as e:
+            logger.debug(f"토스 API 실패 {path}: {e}")
+            return None
 
 
 def get_price(symbol: str) -> float | None:
