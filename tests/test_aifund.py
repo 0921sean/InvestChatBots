@@ -1484,6 +1484,7 @@ def test_holdings_watch_review_news_frame_and_daily_guard(tmp_path, monkeypatch)
         seen["brief"] = (brief or ("", ""))[0]
         return "관망", "[결정] 관망 | 논지 유지 — 수주 견조"
     monkeypatch.setattr(aifund, "analyze_stock", fake_analyze)
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 10.0)
     out = aifund.run_discovery_review("US")
     assert out["sells"] == []
     assert "보유 점검·뉴스 워치" in seen["brief"] and "수주 공시" in seen["brief"]
@@ -1598,12 +1599,53 @@ def test_discovery_sell_sends_notify(tmp_path, monkeypatch):
     monkeypatch.setattr(aifund, "HOLDINGS_WATCH_MODE", False)
     monkeypatch.setattr(aifund, "_narrate", lambda *a, **k: None)
     monkeypatch.setattr(aifund, "analyze_stock", lambda *a, **k: ("매도", "논지 깨짐"))
-    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 8.0)
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 9.0)
     sent = []
     monkeypatch.setattr(notifier, "notify", lambda title, body, **k: sent.append(title))
     r = aifund.run_discovery_review("US")
     assert r["sells"] == ["TESTCO"]
     assert any("🔴 매도" in t for t in sent)
+
+
+def test_discovery_disaster_line_forces_rereview(tmp_path, monkeypatch):
+    # #259: 매수가 대비 -20% 이하 → 자동 매도가 아니라 입증 책임 전환 재검토 + 오너 알림(선 아래 머무는 동안 1회)
+    import db, notifier, fetchers
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "dl.db"))
+    db.init_db(); db.ensure_desk_accounts()
+    db.buy_shared_position("TESTCO", "TESTCO", 10.0, 2_000_000, "발굴주 매수 (S)", "US", account="발굴주")
+    monkeypatch.setattr(aifund, "NEW_DESK_ENABLED", True)
+    monkeypatch.setattr(aifund, "HOLDINGS_WATCH_MODE", False)
+    monkeypatch.setattr(aifund, "_disaster_alerted", set())
+    narrated = []
+    monkeypatch.setattr(aifund, "_narrate", lambda bot, c, model="rule": narrated.append(c))
+    monkeypatch.setattr(aifund, "build_research_brief", lambda *a, **k: ("재무패킷", ""))
+    monkeypatch.setattr(fetchers, "fetch_ticker_news", lambda c, **k: [])
+    seen = {}
+    def fake_analyze(code, name, tk, bot, market="US", brief=None):
+        seen["brief"] = (brief or ("", ""))[0] if brief else None
+        return seen.get("verdict", "관망"), "[결정] 관망 | 수주잔고 견조 — 논지 유효"
+    monkeypatch.setattr(aifund, "analyze_stock", fake_analyze)
+    sent = []
+    monkeypatch.setattr(notifier, "notify", lambda title, body, **k: sent.append((title, body)))
+    # 선 위(-19%) → 평소 점검, 재해선 프레임·알림 없음
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 8.1)
+    assert aifund.run_discovery_review("US")["sells"] == []
+    assert seen["brief"] is None and sent == []
+    # 선 도달(-20%) → 입증 책임 전환 프레임, 보유 유지 + 알림 1회
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 8.0)
+    assert aifund.run_discovery_review("US")["sells"] == []
+    assert "재해선 재검토" in seen["brief"] and "입증 책임" in seen["brief"]
+    assert "가격 등락 자체는 사유가 아니다" not in seen["brief"]
+    assert len(sent) == 1 and "재해선" in sent[0][0] and "보유 유지" in sent[0][1]
+    assert any("재해선 재검토" in n for n in narrated)
+    assert len(db.get_open_positions(account="발굴주")) == 1          # 자동 매도 아님
+    aifund.run_discovery_review("US")
+    assert len(sent) == 1                                              # 선 아래 머무는 동안 반복 알림 없음
+    # 근거를 못 대면(매도 판정) 청산 + 매도 알림에 재해선 사유
+    seen["verdict"] = "매도"
+    assert aifund.run_discovery_review("US")["sells"] == ["TESTCO"]
+    assert db.get_open_positions(account="발굴주") == []
+    assert "🔴 매도" in sent[-1][0] and "재해선" in sent[-1][1]
 
 
 def test_old_post_never_buys(tmp_path, monkeypatch):
