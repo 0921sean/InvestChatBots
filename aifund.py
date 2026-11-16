@@ -2035,6 +2035,8 @@ def run_discovery_desk(market="US"):
 
 
 _watch_review_date = None       # 확정 모드(#186): 뉴스 점검은 하루 1회(워크데이 라운드 반복과 무관)
+DISCOVERY_DISASTER_PCT = -20.0  # 발굴주 재해선(#259): 자동 매도 아님 — 강제 재검토(입증 책임 전환) + 오너 알림
+_disaster_alerted = set()       # 재해선 알림을 보낸 포지션 id — 선 아래 머무는 동안 매일 울리지 않게(재시작 시 초기화)
 
 
 def run_discovery_review(market="US"):
@@ -2056,34 +2058,64 @@ def run_discovery_review(market="US"):
         name = p["symbol"]
         bot = _approver_of(p)
         try:
+            price = fetch_stock_price(code if market == "US" else f"{code}.KS")
+        except Exception:
+            price = None
+        pnl = round((price / p["entry_price"] - 1) * 100, 2) if price and p.get("entry_price") else None   # 반올림: 8/10-1 = -19.999…96
+        disaster = pnl is not None and pnl <= DISCOVERY_DISASTER_PCT     # 재해선(#259): 가격은 매도 사유가 아니라 '재검토 사유'
+        if not disaster:
+            _disaster_alerted.discard(p["id"])                           # 선 위로 회복 → 다시 걸리면 다시 알림
+        try:
             brief = None
-            if HOLDINGS_WATCH_MODE:                              # 뉴스 워치: 논지+뉴스 프레임 주입
+            if HOLDINGS_WATCH_MODE or disaster:                  # 뉴스 워치: 논지+뉴스 프레임 주입
                 brief = build_research_brief(code, name, code, market)
                 news = fetch_ticker_news(code)
                 news_txt = "\n".join("- " + n for n in news) if news else "- (최근 3일 특기할 뉴스 없음)"
                 thesis = (p.get("reasoning") or "")[:300]
+                if disaster:                                     # 입증 책임 전환: 유효 근거를 대야 보유
+                    rule = (f"[재해선 재검토] 현재가가 매수가 대비 {pnl:.1f}%다(재해선 {DISCOVERY_DISASTER_PCT:.0f}%). "
+                            "시장이 아는 것을 놓쳤을 수 있다 — 입증 책임이 뒤집힌다. '왜 이만큼 빠졌는가'와 "
+                            "'그럼에도 매수 논지가 유효한 구체 근거(데이터·뉴스)'를 댈 수 있을 때만 관망, "
+                            "못 대면 매도. 막연한 기대는 근거가 아니다. 근거를 함께.")
+                else:
+                    rule = ("뉴스와 데이터 기준으로 '보유 논지가 훼손됐는가'만 판단하라. 살아 있으면 관망, "
+                            "훼손됐으면 매도. 가격 등락 자체는 사유가 아니다. 한 줄 근거를 함께.")
                 frame = ("[보유 점검·뉴스 워치] 포트폴리오는 확정 상태 — 신규 매수 없음, 보유 논지 점검만 한다.\n"
-                         f"보유 논지(매수 당시): {thesis}\n최근 뉴스:\n{news_txt}\n"
-                         "뉴스와 데이터 기준으로 '보유 논지가 훼손됐는가'만 판단하라. 살아 있으면 관망, "
-                         "훼손됐으면 매도. 가격 등락 자체는 사유가 아니다. 한 줄 근거를 함께.")
+                         f"보유 논지(매수 당시): {thesis}\n최근 뉴스:\n{news_txt}\n" + rule)
                 if brief:
                     brief = (frame + "\n\n" + (brief[0] or ""), brief[1])
             v, rz = analyze_stock(code, name, code, bot, market, brief=brief)
-            if HOLDINGS_WATCH_MODE:                              # 종목당 하루 한 줄 — 점검 결과 내레이션
+            why = " ".join((_verdict_reason(rz) or rz or "").split())
+            if HOLDINGS_WATCH_MODE or disaster:                  # 종목당 하루 한 줄 — 점검 결과 내레이션
                 line = _first_sentence(_verdict_reason(rz) or rz) or "특이사항 없음"
-                icon = "⚠️" if v == "매도" else "🗞️"
-                _narrate(bot, f"{icon} {_tk(code, name)} 보유 점검 — {line[:220]}", model="sonnet")
+                icon = "⚠️" if v == "매도" else ("🚨" if disaster else "🗞️")
+                label = f"재해선 재검토(매수가 대비 {pnl:.1f}%)" if disaster else "보유 점검"
+                _narrate(bot, f"{icon} {_tk(code, name)} {label} — {line[:220]}", model="sonnet")
         except Exception as e:
             logger.warning(f"발굴주 재분석 실패 {code}: {e}")
             continue
         if v != "매도":
+            if disaster and p["id"] not in _disaster_alerted:    # 보유 유지 — 오너에게 재검토 결과 1회 보고
+                _disaster_alerted.add(p["id"])
+                try:
+                    from notifier import notify
+                    notify(f"🚨 재해선 — {name}",
+                           f"{_tk(code, name)} 매수가 대비 {pnl:.1f}% (재해선 {DISCOVERY_DISASTER_PCT:.0f}%) · 발굴주\n"
+                           f"{_ROLE_KO.get(bot, bot)} 담당 재검토: 보유 유지\n근거: {why[:3000] or '(근거 없음)'}",
+                           priority="high", cooldown=0)
+                except Exception as e:
+                    logger.warning(f"재해선 알림 실패 {code}: {e}")
             continue
-        price = fetch_stock_price(code if market == "US" else f"{code}.KS")
-        if price and not sell_shared_position(p["id"], price, exit_reasoning=f"{bot} 논지 훼손 청산")[1]:
+        exit_rz = f"{bot} 논지 훼손 청산" + (f" (재해선 {pnl:.1f}% 재검토)" if disaster else "")
+        if price and not sell_shared_position(p["id"], price, exit_reasoning=exit_rz)[1]:
             sold.append(code)
+            _disaster_alerted.discard(p["id"])
             _narrate(bot, random.choice(_SELL_LINES).format(name=name))
-            _notify_trade("매도", name, code, price, None, "발굴주",
-                          reason=f"{_ROLE_KO.get(bot, bot)} 담당 재점검 — 매수 논지가 훼손됐다고 판단", market=market)
+            reason = f"{_ROLE_KO.get(bot, bot)} 담당 재점검 — 매수 논지가 훼손됐다고 판단"
+            if disaster:
+                reason = (f"재해선 재검토(매수가 대비 {pnl:.1f}%) — {_ROLE_KO.get(bot, bot)} 담당이 "
+                          f"논지 유효 근거를 대지 못함" + (f": {why}" if why else ""))
+            _notify_trade("매도", name, code, price, None, "발굴주", reason=reason, market=market)
     return {"sells": sold}
 
 
