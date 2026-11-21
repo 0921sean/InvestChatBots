@@ -154,3 +154,9 @@ LARGECAP_UNIVERSE = [t for _codes in LARGECAP_SECTORS.values() for t in _codes]
 
 # 병목 자문 봇 — 실제 페르소나는 strategy_private.py. 공개/폴백은 빈 이름(비활성).
 BOTTLENECK_ADVISOR_NAME = ""
+
+
+# 실험 계좌 검증 수치 — 예시(중립값). 실제 값은 strategy_private.py
+REVERSAL_LIVE_START = "2026-01-01"
+REVERSAL_FWD_RET = 0.0
+REVERSAL_FWD_SPAN = ""
