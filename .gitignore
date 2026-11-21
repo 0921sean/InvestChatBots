@@ -24,4 +24,9 @@ strategy_private.py
 prompts_5bots_backup.py
 prompts_8bots_backup.py
 
+# 비공개 실험 계좌 — 규칙 모듈·산출물·테스트 전부 미추적(없으면 스케줄러가 건너뜀)
+reversal_bot.py
+reversal_shortlist.json
+tests/test_reversal_bot.py
+
 backups/

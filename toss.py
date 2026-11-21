@@ -207,7 +207,7 @@ def get_closes(symbol: str, count: int = 260) -> list:
 
 
 def get_daily_candles(symbol: str, count: int = 30) -> list[dict]:
-    """일봉 리스트(과거→현재). 반전봇(#236)용 — 종가뿐 아니라 거래량도 필요해 분리.
+    """일봉 리스트(과거→현재). 종가뿐 아니라 거래량도 필요한 호출부용.
     각 원소: {date, open, close, volume}. 실패 시 빈 리스트."""
     js = _api_get("/api/v1/candles", {"symbol": symbol, "interval": "1d",
                                       "count": min(200, count),
@@ -227,12 +227,11 @@ def get_daily_candles(symbol: str, count: int = 30) -> list[dict]:
 
 
 def get_minute_bars(symbol: str, before_iso: str, count: int = 16) -> list[dict]:
-    """1분봉 리스트(과거→현재). 반전봇(#236)용 — 개장 15분 거래량·종가 계산.
+    """1분봉 리스트(과거→현재).
     before_iso: ET ISO8601 앵커(예: 그날 09:46). timestamp 는 봉 '종료' 시각(크롤러 실측).
 
-    ⚠️ 토스는 분봉 timestamp 를 KST(+09:00)로 돌려준다(09:31 ET = 22:31 KST). 호출부가
-    ET 벽시계로 09:31~09:45 를 거르므로, 여기서 ts 를 ET ISO8601 로 변환해 돌려준다.
-    (2026-10-23 버그 수정: 미변환 KST 가 시간대 필터를 전부 탈락시켜 반전봇이 '후보 0' 로 공회전.)"""
+    ⚠️ 토스는 분봉 timestamp 를 KST(+09:00)로 돌려준다. 호출부가 ET 벽시계로 거르므로,
+    여기서 ts 를 ET ISO8601 로 변환해 돌려준다(미변환이면 시간대 필터가 전부 탈락한다)."""
     js = _api_get("/api/v1/candles", {"symbol": symbol, "interval": "1m", "count": count,
                                       "adjusted": "true", "before": before_iso})
     out = []

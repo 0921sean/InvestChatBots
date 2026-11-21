@@ -254,7 +254,7 @@ async function loadExperimental() {
     const rec = (a.recent||[]).map(t =>
       `<span style="font-size:10.5px;color:${col(t.pnl_pct||0)};margin-right:8px">${esc(t.code)} ${(t.pnl_pct||0)>=0?'+':''}${(t.pnl_pct||0).toFixed(1)}%</span>`).join('');
     document.getElementById('experimental').innerHTML =
-      `<details class="brief" style="margin-bottom:18px"><summary style="cursor:pointer;font-size:12px;font-weight:800;color:#d2a8ff">🔬 반전봇 (비공개 실험 — T+1 규칙) — 펼쳐보기</summary>
+      `<details class="brief" style="margin-bottom:18px"><summary style="cursor:pointer;font-size:12px;font-weight:800;color:#d2a8ff">🔬 반전봇 (비공개 실험) — 펼쳐보기</summary>
        <div class="body" style="margin-top:8px">
        ${(() => { const base = a.baseline_return_pct ?? a.return_pct ?? 0;
           const note = a.fwd_window ? `(전방 창 ${a.fwd_window.span} +${a.fwd_window.ret_pct.toFixed(1)}% 연결 · 공백은 현금 가정)` : '(라이브 구간만 — 백엔드 구버전)';

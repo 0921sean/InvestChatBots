@@ -118,18 +118,18 @@ def _alpha(base, latest, key):
     return None if (b_ is None or i_ is None) else round(b_ - i_, 2)
 
 
-# 반전봇 7/28 환산(#253): ICB 수익률 기준일에 맞춰 InvestData 전방 1차 창을 라이브 앞에 연결.
-# +7.3%는 InvestData/quant/STRATEGY.md "전방 1차 창(2026-08-06~10-15)" 확정 기록(페이퍼).
-# 공백(7/28~8/5 · 10/16~22)은 현금 가정. 라이브 반전봇 가동일 = 2026-10-23.
-REVERSAL_LIVE_START = "2026-10-23"
-REVERSAL_FWD_RET = 0.073
-REVERSAL_FWD_SPAN = "08/06~10/15"
+# 실험 계좌 기준일 환산: 라이브 이전 검증 구간 수익을 라이브 앞에 연결한다.
+# 검증 수치는 비공개(strategy_private) — 없으면 example(중립값) 폴백.
+try:
+    from strategy_private import REVERSAL_LIVE_START, REVERSAL_FWD_RET, REVERSAL_FWD_SPAN
+except ImportError:
+    from strategy_private_example import REVERSAL_LIVE_START, REVERSAL_FWD_RET, REVERSAL_FWD_SPAN
 ICB_BASELINE = "2026-07-28"
 
 
 def _index_windows() -> dict:
-    """반전봇 비교용 지수 수익률(#255) — 스냅샷 기반(네트워크 0).
-    baseline: ICB 기준일(7/28)~최신 / live: 반전봇 가동일(10/23)~최신."""
+    """실험 계좌 비교용 지수 수익률(#255) — 스냅샷 기반(네트워크 0).
+    baseline: ICB 기준일~최신 / live: 실험 계좌 가동일~최신."""
     snaps = db.get_benchmark_snapshots()
     if not snaps:
         return {}
