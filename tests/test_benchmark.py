@@ -88,26 +88,28 @@ def test_seed_at_is_core_seed():
 
 
 def test_experimental_summary_baseline_chaining(tmp_path, monkeypatch):
-    # #253 반전봇 7/28 환산 = (1+전방창) × (NAV/시드) − 1
+    # #253 실험 계좌 기준일 환산 = (1+검증구간) × (NAV/시드) − 1
     import db, benchmark
     monkeypatch.setenv("DB_PATH", str(tmp_path / "b.db"))
+    monkeypatch.setattr(benchmark, "REVERSAL_FWD_RET", 0.05)
     db.init_db(); db.ensure_desk_accounts(); db.ensure_reversal_account()
     out = benchmark.experimental_summary()["반전봇"]
     assert out["baseline_date"] == "2026-07-28"
     # 트레이드 0 상태: NAV=시드 → 환산 = 검증 구간 그대로
-    assert out["baseline_return_pct"] == 0.0
+    assert out["baseline_return_pct"] == 5.0
 
 
 def test_index_windows_anchors(tmp_path, monkeypatch):
-    # #255 지수 비교 창 — baseline=7/28 이후 첫 스냅샷, live=10/23 이후 첫 스냅샷
+    # #255 지수 비교 창 — baseline=기준일 이후 첫 스냅샷, live=가동일 이후 첫 스냅샷
     import db, benchmark
     monkeypatch.setenv("DB_PATH", str(tmp_path / "iw.db"))
+    monkeypatch.setattr(benchmark, "REVERSAL_LIVE_START", "2026-09-01")
     db.init_db()
     db.save_benchmark_snapshot("2026-07-28", 1e8, 680.0, 30.0, 3200.0, 800.0, 740.0)
-    db.save_benchmark_snapshot("2026-10-23", 1e8, 700.0, 30.0, 3200.0, 800.0, 763.0)
-    db.save_benchmark_snapshot("2026-11-13", 1e8, 690.0, 30.0, 3200.0, 800.0, 757.0)
+    db.save_benchmark_snapshot("2026-09-01", 1e8, 700.0, 30.0, 3200.0, 800.0, 763.0)
+    db.save_benchmark_snapshot("2026-09-20", 1e8, 690.0, 30.0, 3200.0, 800.0, 757.0)
     w = benchmark._index_windows()
     assert w["baseline"]["since"] == "2026-07-28"
-    assert w["live"]["since"] == "2026-10-23"
+    assert w["live"]["since"] == "2026-09-01"
     assert w["baseline"]["spy"] == round((757/740-1)*100, 2)
     assert w["live"]["spy"] == round((757/763-1)*100, 2)

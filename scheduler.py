@@ -92,19 +92,11 @@ def start_scheduler():
                       id="db_backup", misfire_grace_time=3600)
     scheduler.add_job(lambda: (ops.beat(), ops.watchdog()), CronTrigger(minute="*/15"),
                       id="watchdog", misfire_grace_time=600)
-    # 반전봇(#236) — 실험 규칙 계좌. REVERSAL_BOT_ENABLED=false(기본)면 모든
-    # 잡이 즉시 return(LLM·API 0콜). 진입/청산은 미장 시각이라 ET 타임존 트리거.
-    from reversal_bot import nightly_screen, morning_entry, afternoon_exit, REVERSAL_BOT_ENABLED
-    if REVERSAL_BOT_ENABLED:
-        from zoneinfo import ZoneInfo
-        _et = ZoneInfo("America/New_York")
-        scheduler.add_job(nightly_screen, CronTrigger(hour=0, minute=0, day_of_week='mon-fri'),
-                          id="reversal_screen", misfire_grace_time=3600)
-        scheduler.add_job(morning_entry,
-                          CronTrigger(hour=0, minute=0, day_of_week='mon-fri', timezone=_et),
-                          id="reversal_entry", misfire_grace_time=300)
-        scheduler.add_job(afternoon_exit,
-                          CronTrigger(hour=0, minute=0, day_of_week='mon-fri', timezone=_et),
-                          id="reversal_exit", misfire_grace_time=3600)
+    # 비공개 실험 계좌 잡 — 규칙·시각은 미추적 모듈 안에 있다. 모듈이 없으면(CI·공개 클론) 건너뜀.
+    try:
+        import reversal_bot
+        reversal_bot.register_jobs(scheduler)
+    except ImportError:
+        pass
     scheduler.start()
     return scheduler
