@@ -1582,7 +1582,7 @@ def _distribution_section(today) -> list:
 
 
 def run_weekly_report():
-    """📊 상황판(#228) — 새 체계(오닐 청산·Q 돌파·M 결재) 기준 주간 리포트. 결정적 계산·LLM 0.
+    """📊 상황판(#228) — 새 체계(룰 청산·Q 돌파·M 결재) 기준 주간 리포트. 결정적 계산·LLM 0.
     목적: 오너가 한눈에 '상황 이해 → 넘기거나 다음 전략'. 한줄 요약 → 계좌 → 봇 활동 → 룰 레이더 → 할 일 → 벤치마크."""
     from db import (get_shared_portfolio, get_open_positions, get_restructure_realized,
                     get_pending_buys, save_weekly_report, DESK_SEED, _conn)
@@ -1655,7 +1655,7 @@ def run_weekly_report():
     L += ["■ 한 줄 요약",
           f"운용 손익 {op_total:+,.0f}원 (시드 1억 대비 {op_total/seed_total*100:+.2f}%)"
           + (f" · {bench}" if bench else ""),
-          f"이번 주 매매: 매수 {len(buys)}건 · 매도 {len(sells)}건 · 오닐 룰 발동 {len(s_rule) + len(halfs)}건", ""]
+          f"이번 주 매매: 매수 {len(buys)}건 · 매도 {len(sells)}건 · 청산 룰 발동 {len(s_rule) + len(halfs)}건", ""]
 
     L += ["■ 계좌 (봇 운용 성적만 — 재편·지시 청산은 별도)"]
     for a in ("대형주", "발굴주"):
@@ -1685,7 +1685,7 @@ def run_weekly_report():
         L.append(f"(그 외 재편·지시 청산 {len(rs_sells)}건 — 성적 별도 집계)")
     L.append("")
 
-    L += ["■ 오닐 룰 레이더 (대형주 — −8% 손절 / +24% 절반 익절 / 절반 후 +8% 바닥)"]
+    L += ["■ 청산 룰 레이더 (대형주 — −8% 손절 / +24% 절반 익절 / 절반 후 +8% 바닥)"]
     radar = [p0 for p0 in acct["대형주"]["pos"] if p0.get("_pnl") is not None]
     for p0 in sorted(radar, key=lambda z: -z["_pnl"]):
         pnl = p0["_pnl"]
@@ -2227,7 +2227,7 @@ _BLOG_SIGNAL_SYS = (
     "글쓴이·블로그를 특정하는 표현 금지.\n"
     "출력은 오직 JSON 배열만 — 글당 하나: "
     '[{"title":"글 제목","verdict":"매수후보|방향메모|해당없음","ticker":"US티커 또는 null",'
-    '"thesis":"매수후보면: 피터 린치의 2분 설명처럼 — 어린아이도 5분이면 이해할 쉬운 말로. '
+    '"thesis":"매수후보면: 2분 설명 원칙처럼 — 어린아이도 5분이면 이해할 쉬운 말로. '
     '①이 회사는 ○○를 파는 회사다 ②글의 사건 때문에 ○○가 더 필요해진다/비싸진다 ③그래서 돈을 더 번다, 딱 3문장. '
     '전문용어·약어 금지(쓰면 바로 풀어서), 존댓말","note":"방향메모면: 팔로우할 방향 1~2문장"}] '
     "설명·코드펜스 없이 JSON만."
@@ -2506,7 +2506,7 @@ def run_largecap_execute(market="US"):
             _notify_trade("매수", w["name"], w["code"], o["close"][-1], _desk_amount("대형주"), "대형주",
                           reason=((w.get("thesis") or "").strip() or f"펀더 통과({appr}) + Q 타이밍 승인"), market=market)
     # ①-b Q 자율 돌파 매수(#221) — 유니버스 전체에서 트렌드템플릿+신고가 돌파 발화 시 진입(하루 2건 캡).
-    # 기존 P/W/H→veto 경로와 별개의 추가 레이어. 청산은 ② 오닐 룰이 동일하게 담당.
+    # 기존 P/W/H→veto 경로와 별개의 추가 레이어. 청산은 ② 청산 룰이 동일하게 담당.
     import backtest as _bt
     from db import count_daily_counter, incr_daily_counter
     _bk_today = _today_kst()
@@ -2533,7 +2533,7 @@ def run_largecap_execute(market="US"):
             bought.append(bcode)
             log_decision("Q돌파", "Q", bcode, bname, "진입", rz_txt, model="rule")
 
-    if held:                                                  # ② 보유 점검 — 오닐식 24/−8/+8 룰(#219, 50MA·쿨다운 대체)
+    if held:                                                  # ② 보유 점검 — 24/−8/+8 청산 룰(#219, 50MA·쿨다운 대체)
         _narrate("Q", "보유 점검 — 룰은 심플합니다: −8% 손절, +24% 절반 익절, 그 뒤엔 +8% 사수.")
         for p in held:
             code = p.get("code") or p["symbol"]
@@ -2548,13 +2548,13 @@ def run_largecap_execute(market="US"):
                         sold.append(p["symbol"])
                         _narrate("Q", f"🔴 {_tk(code)} 손절선 터치({pnl:+.1f}%) — 룰대로 끊습니다. 미련 없이.")
                         _notify_trade("매도", p["symbol"], code, px, None, "대형주",
-                                      reason=f"오닐 룰 — 진입 대비 {pnl:+.1f}%, 손절선(−8%) 터치", market=market)
+                                      reason=f"청산 룰 — 진입 대비 {pnl:+.1f}%, 손절선(−8%) 터치", market=market)
                 elif pnl >= 24:
                     _, perr = sell_partial(p["id"], 0.5, px, "룰 절반 익절 (+24%)")
                     if not perr:
                         _narrate("Q", f"🟢 {_tk(code)} +24% 도달({pnl:+.1f}%) — 절반 익절, 나머지는 +8%를 바닥 삼아 달리게 둡니다.")
                         _notify_trade("매도", p["symbol"] + " (절반)", code, px, None, "대형주",
-                                      reason=f"오닐 룰 — {pnl:+.1f}% 도달, 절반 익절(잔량은 +8% 바닥 지키기)", market=market)
+                                      reason=f"청산 룰 — {pnl:+.1f}% 도달, 절반 익절(잔량은 +8% 바닥 지키기)", market=market)
                 else:
                     _narrate("Q", f"{_tk(code)} {pnl:+.1f}% — 룰 범위 안, 홀드.")
             else:
@@ -2563,7 +2563,7 @@ def run_largecap_execute(market="US"):
                         sold.append(p["symbol"])
                         _narrate("Q", f"🔴 {_tk(code)} 절반 익절 후 +8% 바닥({pnl:+.1f}%) — 잔량 정리. 이익은 지켰습니다.")
                         _notify_trade("매도", p["symbol"] + " (잔량)", code, px, None, "대형주",
-                                      reason=f"오닐 룰 — 절반 익절 후 +8% 바닥({pnl:+.1f}%), 잔량 청산", market=market)
+                                      reason=f"청산 룰 — 절반 익절 후 +8% 바닥({pnl:+.1f}%), 잔량 청산", market=market)
                 else:
                     _narrate("Q", f"{_tk(code)} 절반 익절 상태 {pnl:+.1f}% — +8% 위, 잔량 홀드.")
     _narrate("Q", "오늘 대형주 타이밍 점검 끝 — 퇴근합니다. 🫡")   # ③ 퇴근

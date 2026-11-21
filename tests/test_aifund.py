@@ -571,7 +571,7 @@ def _rule_exit_setup(monkeypatch, pos, last_close):
     return sells, partials, narrated
 
 
-def test_oneil_rule_stop_loss(monkeypatch):
+def test_exit_rule_stop_loss(monkeypatch):
     # −8% 터치 → 전량 손절(#219)
     pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
     sells, partials, _ = _rule_exit_setup(monkeypatch, pos, 91.0)
@@ -579,7 +579,7 @@ def test_oneil_rule_stop_loss(monkeypatch):
     assert r["sold"] == ["애플"] and sells and "손절" in sells[0][1] and not partials
 
 
-def test_oneil_rule_half_take_and_trail(monkeypatch):
+def test_exit_rule_half_take_and_trail(monkeypatch):
     # +24% → 절반 익절(전량 매도 없음) / 절반 후 +8% 바닥 → 잔량 청산
     pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
     sells, partials, _ = _rule_exit_setup(monkeypatch, pos, 125.0)
@@ -591,7 +591,7 @@ def test_oneil_rule_half_take_and_trail(monkeypatch):
     assert r2["sold"] == ["애플"] and "트레일" in sells2[0][1] and not partials2
 
 
-def test_oneil_rule_holds_in_range(monkeypatch):
+def test_exit_rule_holds_in_range(monkeypatch):
     # −8 ~ +24 사이(절반 전) / +8 위(절반 후)는 홀드
     pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
     sells, partials, _ = _rule_exit_setup(monkeypatch, pos, 110.0)
@@ -911,7 +911,7 @@ def test_ret_after_computes_forward_return():
 
 
 def test_run_weekly_report_status_board(tmp_path, monkeypatch):
-    # #228 상황판: 계좌·봇 활동·오닐 레이더·할 일 섹션 + 재편 분리 표기
+    # #228 상황판: 계좌·봇 활동·청산 룰 레이더·할 일 섹션 + 재편 분리 표기
     import db, notifier, fetchers
     monkeypatch.setenv("DB_PATH", str(tmp_path / "wr.db"))
     db.init_db(); db.ensure_desk_accounts()
@@ -926,7 +926,7 @@ def test_run_weekly_report_status_board(tmp_path, monkeypatch):
     c = rep["content"]
     assert "상황판" in c and "한 줄 요약" in c
     assert "Q 돌파 매수 1건: TST" in c                      # 이번 주 활동 분류
-    assert "오닐 룰 레이더" in c and "TST: +10.0%" in c      # 레이더 — 익절선까지 거리
+    assert "청산 룰 레이더" in c and "TST: +10.0%" in c      # 레이더 — 익절선까지 거리
     assert "익절선(+24%)까지 14.0%p" in c
     assert "매도: TS2 -10.0%" in c
     assert "결재 대기 없음" in c
