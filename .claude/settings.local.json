@@ -16,5 +16,19 @@
       "Bash(git fetch *)",
       "Bash(pkill -f \"uvicorn main:app\")"
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/.git/hooks/strategy_guard.py\"; [ ! -f \"$f\" ] || python3 \"$f\" claude-hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
   }
 }
