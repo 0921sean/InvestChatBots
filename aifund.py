@@ -1582,7 +1582,7 @@ def _distribution_section(today) -> list:
 
 
 def run_weekly_report():
-    """📊 상황판(#228) — 새 체계(청산 룰 청산·Q 돌파·M 결재) 기준 주간 리포트. 결정적 계산·LLM 0.
+    """📊 상황판(#228) — 새 체계(룰 청산·Q 돌파·M 결재) 기준 주간 리포트. 결정적 계산·LLM 0.
     목적: 오너가 한눈에 '상황 이해 → 넘기거나 다음 전략'. 한줄 요약 → 계좌 → 봇 활동 → 룰 레이더 → 할 일 → 벤치마크."""
     from db import (get_shared_portfolio, get_open_positions, get_restructure_realized,
                     get_pending_buys, save_weekly_report, DESK_SEED, _conn)
@@ -2533,7 +2533,7 @@ def run_largecap_execute(market="US"):
             bought.append(bcode)
             log_decision("Q돌파", "Q", bcode, bname, "진입", rz_txt, model="rule")
 
-    if held:                                                  # ② 보유 점검 — 고정 24/−8/+8 룰(#219, 50MA·쿨다운 대체)
+    if held:                                                  # ② 보유 점검 — 24/−8/+8 청산 룰(#219, 50MA·쿨다운 대체)
         _narrate("Q", "보유 점검 — 룰은 심플합니다: −8% 손절, +24% 절반 익절, 그 뒤엔 +8% 사수.")
         for p in held:
             code = p.get("code") or p["symbol"]
