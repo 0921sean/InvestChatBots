@@ -51,3 +51,5 @@ jobs:
           tests/test_reject_cooldown.py
           tests/test_server_hardening.py
           tests/test_largecap_routing.py
+          tests/test_rule_accounts.py
+          tests/test_moat_bot.py
