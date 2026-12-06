@@ -28,8 +28,8 @@ BOTTLENECK_CURATION_QUOTA = 8   # 하루 1콜로 올리는 후보 상한(여러 
 BUY_APPROVAL_REQUIRED = os.getenv("BUY_APPROVAL_REQUIRED", "").lower() in ("1", "true", "yes")
 # M 거시 브리핑 게이트(.env). on이면 매일 아침 블로그 새 글 크롤 + 거시 브리핑 생성(구독 토큰).
 MACRO_BRIEFING_ENABLED = os.getenv("MACRO_BRIEFING_ENABLED", "").lower() in ("1", "true", "yes")
-BLOG_SIGNAL_ENABLED = os.getenv("BLOG_SIGNAL_ENABLED", "").lower() in ("1", "true", "yes")  # M 블로그 시그널(#188): 새 글 → 종목 판단(결재/방향메모)
 MACRO_DASH_ENABLED = os.getenv("MACRO_DASH_ENABLED", "").lower() in ("1", "true", "yes")  # 거시 대시보드(#278): 금리·통화·원자재를 브리핑·대체자산 검토 입력에 첨부
+BLOG_SIGNAL_ENABLED = os.getenv("BLOG_SIGNAL_ENABLED", "").lower() in ("1", "true", "yes")  # M 블로그 시그널(#188): 새 글 → 종목 판단(결재/방향메모)
 # 관찰 단계 게이트(.env). on이면 발굴주 매수 판단이 즉시 결재/체결이 아니라 '관찰 등록' →
 # 사이클마다 재관찰(자기 논지 vs 현재) → 최소 OBSERVATION_MIN_REVIEWS회 후에도 확신이면 그때 결재.
 OBSERVATION_REQUIRED = os.getenv("OBSERVATION_REQUIRED", "").lower() in ("1", "true", "yes")
@@ -458,18 +458,6 @@ def build_research_brief(code, name, yf_ticker, market="US"):
     return packet, data.get("business_summary", "")
 
 
-def _macro_dash() -> str:
-    """거시 대시보드 텍스트(금리·통화·원자재·변동성·지수) — 플래그가 꺼져 있거나 조회 실패면 빈 문자열(무해)."""
-    if not MACRO_DASH_ENABLED:
-        return ""
-    try:
-        import macro_dash
-        return macro_dash.get_block()
-    except Exception as e:
-        logger.warning(f"거시 대시보드 실패: {e}")
-        return ""
-
-
 def macro_context(max_chars: int = 500) -> str:
     """오늘 거시 브리핑 요지 — 종목 판단에 넣을 '지금 세계에서 무슨 일이 벌어지나'.
     브리핑 재사용이라 추가 LLM 호출 0. 없으면 빈 문자열(무해)."""
@@ -481,6 +469,18 @@ def macro_context(max_chars: int = 500) -> str:
         txt = _clean_md((b.get("content") or "").strip())
         return txt[:max_chars]
     except Exception:
+        return ""
+
+
+def _macro_dash() -> str:
+    """거시 대시보드 텍스트(금리·통화·원자재·변동성·지수) — 플래그가 꺼져 있거나 조회 실패면 빈 문자열(무해)."""
+    if not MACRO_DASH_ENABLED:
+        return ""
+    try:
+        import macro_dash
+        return macro_dash.get_block()
+    except Exception as e:
+        logger.warning(f"거시 대시보드 실패: {e}")
         return ""
 
 
