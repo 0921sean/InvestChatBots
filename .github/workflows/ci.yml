@@ -53,3 +53,4 @@ jobs:
           tests/test_largecap_routing.py
           tests/test_rule_accounts.py
           tests/test_moat_bot.py
+          tests/test_rule_account_return.py

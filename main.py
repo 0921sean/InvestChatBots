@@ -893,6 +893,18 @@ def api_price_history(code: str):
     return payload
 
 
+def _rule_account_return(acct: dict):
+    """규칙봇 가상 계좌 누적 수익률% = (실현손익 + 보유 평가손익) / 시드. 계산 불가면 None."""
+    try:
+        seed = float(acct.get("initial_balance") or 0)
+        if seed <= 0:
+            return None
+        unreal = sum(float(p.get("unrealized_pnl") or 0) for p in acct.get("positions", []) if p.get("status") == "open")
+        return round((float(acct.get("total_pnl") or 0) + unreal) / seed * 100, 2)
+    except Exception:
+        return None
+
+
 @app.get("/api/fund")
 def api_fund():
     """AI펀드 4봇 경쟁 계좌(P/W/S/Q) — 각 잔액·수익률·보유. (NEW_DESK 개발 중, 읽기전용 관전)"""
@@ -959,9 +971,13 @@ def api_fund():
             ("M", "#8b8cf0", "Claude Haiku"), ("R", "#e0637c", "Claude Haiku"),
         ]
     ]
-    for acct in rule_accts:                             # 공개된 규칙봇도 멤버 목록에(#269) — LLM 없음·픽 성과 미집계
+    for acct in rule_accts:                             # 공개된 규칙봇도 멤버 목록에(#269) — LLM 없음
+        a_ = accounts.get(acct) or {}
+        r_ = _rule_account_return(a_)                   # 누적 수익률%(실현+평가, 시드 대비)
+        if acct in accounts:
+            accounts[acct]["return_pct"] = r_
         roster.append({"bot": acct, "name": acct, "color": acct_color.get(acct, "#8b949e"),
-                       "model": "규칙 기반", "role": "가상 계좌", "ret": None, "working": False})
+                       "model": "규칙 기반", "role": "가상 계좌", "ret": r_, "working": False})
     # 현재 섹터 박스 = 대형주 데스크 진행형(오늘 섹터 합의 리포트에서 도출 — 스케줄러 무배선에도 활동이 진실원천)
     import aifund
     from db import get_fund_reports
