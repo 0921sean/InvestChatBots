@@ -54,3 +54,5 @@ jobs:
           tests/test_rule_accounts.py
           tests/test_moat_bot.py
           tests/test_rule_account_return.py
+          tests/test_macro_dash.py
+          tests/test_alloc_bot.py

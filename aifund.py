@@ -29,6 +29,7 @@ BUY_APPROVAL_REQUIRED = os.getenv("BUY_APPROVAL_REQUIRED", "").lower() in ("1", 
 # M 거시 브리핑 게이트(.env). on이면 매일 아침 블로그 새 글 크롤 + 거시 브리핑 생성(구독 토큰).
 MACRO_BRIEFING_ENABLED = os.getenv("MACRO_BRIEFING_ENABLED", "").lower() in ("1", "true", "yes")
 BLOG_SIGNAL_ENABLED = os.getenv("BLOG_SIGNAL_ENABLED", "").lower() in ("1", "true", "yes")  # M 블로그 시그널(#188): 새 글 → 종목 판단(결재/방향메모)
+MACRO_DASH_ENABLED = os.getenv("MACRO_DASH_ENABLED", "").lower() in ("1", "true", "yes")  # 거시 대시보드(#278): 금리·통화·원자재를 브리핑·대체자산 검토 입력에 첨부
 # 관찰 단계 게이트(.env). on이면 발굴주 매수 판단이 즉시 결재/체결이 아니라 '관찰 등록' →
 # 사이클마다 재관찰(자기 논지 vs 현재) → 최소 OBSERVATION_MIN_REVIEWS회 후에도 확신이면 그때 결재.
 OBSERVATION_REQUIRED = os.getenv("OBSERVATION_REQUIRED", "").lower() in ("1", "true", "yes")
@@ -455,6 +456,18 @@ def build_research_brief(code, name, yf_ticker, market="US"):
     if trend:
         packet += "\n" + trend
     return packet, data.get("business_summary", "")
+
+
+def _macro_dash() -> str:
+    """거시 대시보드 텍스트(금리·통화·원자재·변동성·지수) — 플래그가 꺼져 있거나 조회 실패면 빈 문자열(무해)."""
+    if not MACRO_DASH_ENABLED:
+        return ""
+    try:
+        import macro_dash
+        return macro_dash.get_block()
+    except Exception as e:
+        logger.warning(f"거시 대시보드 실패: {e}")
+        return ""
 
 
 def macro_context(max_chars: int = 500) -> str:
@@ -1910,6 +1923,7 @@ def run_j_index_review(market="US"):
     if not pool:
         return {"reviewed": [], "picked": []}
     macro = macro_context(400)
+    dash = _macro_dash()                             # 금리·통화·원자재(#278) — 대체 자산은 이 숫자 없이 평가할 수 없다
     reviewed, picked = [], []
     _narrate("W", f"미국 개별주에서 안전마진 찾기가 어려운 국면이라, 오늘은 해외 지수와 대체 자산을 봅니다 — "
                   + ", ".join(n for _, n, _k in pool) + ".")
@@ -1918,6 +1932,8 @@ def run_j_index_review(market="US"):
         try:
             brief = build_research_brief(code, name, code, market)
             packet = (brief or ("", ""))[0]
+            if dash:
+                packet = (packet + "\n\n" + dash).strip()
             prompt = (_j_index_prompt if kind == "index" else _j_asset_prompt)(code, name, packet, macro)
             out = call_agent("W", AGENT_PROFILES["W"]["system"], prompt,
                              model="sonnet", trim=False) or ""
@@ -2186,11 +2202,13 @@ def run_macro_briefing():
                 idx.append(f"{lbl} {c:.0f}({(c / p - 1) * 100:+.1f}%)")
     idx_txt = " · ".join(idx) or "지수 데이터 부족(보수적으로)"
     today = _today_kst()
+    dash = _macro_dash()                                      # 금리·통화·원자재(#278) — 꺼져 있으면 빈 문자열
     try:
         from agents import call_agent
         from prompts import AGENT_PROFILES
         user = (f"오늘({today}) 현재 지수(전일 대비): {idx_txt}\n\n"
-                f"[최근 시장 블로그 글 발췌]\n{blog_txt}\n\n"
+                + (f"{dash}\n(국면 판단에 금리·통화·원자재 흐름도 반영하되, 숫자는 대시보드에 있는 것만 인용)\n\n" if dash else "")
+                + f"[최근 시장 블로그 글 발췌]\n{blog_txt}\n\n"
                 "위 '현재 지수'와 '최근 블로그'를 근거로 사장님께 올릴 오늘의 거시 시장 브리핑을 써줘. "
                 "① 지금 시장 국면 한 문단 ② 블로그에서 주목할 매크로 포인트 2~3개(불릿) "
                 "③ 오늘 매수 결재 판단 시 참고할 점 한 줄. 정중한 보고체(존댓말). "
@@ -2639,6 +2657,16 @@ def _yield_to_user_once():
         _narrate("A", "손님 오셨네요 — 하던 리서치 잠깐 접어두고 대화에 집중하겠습니다. 편하게 물어보세요 🙌")
 
 
+def _run_alloc_review():
+    """자산배분 가상 계좌 일일 점검 — 실패해도 워크데이는 계속."""
+    try:
+        import alloc_bot
+        return alloc_bot.daily_review()
+    except Exception as e:
+        logger.warning(f"자산배분 점검 실패: {e}")
+        return {"error": str(e)}
+
+
 def run_workday():
     """워크데이 오케스트레이터 — keeper(매시)가 호출. 이미 근무 중이면 no-op.
     출근 → 아침 블록(전부 멱등·하루 1회 가드) → 종일 발굴 스터디 라운드 → WORKDAY_END_HOUR 퇴근.
@@ -2661,6 +2689,7 @@ def run_workday():
                  if first else "다시 자리에 앉았습니다 — 이어서 보던 것들 계속 봅니다.")
         run_macro_briefing()                                     # 하루 1회 가드 내장
         run_blog_stock_review()                                  # M 블로그 시그널(#188) — 하루 1회 가드 내장
+        _run_alloc_review()                                      # 자산배분 가상 계좌(#278) — 하루 1회 가드 내장, 꺼져 있으면 no-op
         run_bottleneck_curation()                                # 하루 1회 가드 내장
         run_largecap_cycle()                                     # 오늘 완료 섹터는 idempotent 스킵
         run_j_index_review()                                     # J: 미국이 비쌀 때 해외 지수 대안 검토
