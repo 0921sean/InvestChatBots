@@ -28,5 +28,7 @@ prompts_8bots_backup.py
 reversal_bot.py
 reversal_shortlist.json
 tests/test_reversal_bot.py
+# 분할매수 규칙 계좌의 규칙 상수·시각(#269) — 배관(moat_bot.py)만 추적
+moat_private.py
 
 backups/

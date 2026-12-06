@@ -98,5 +98,8 @@ def start_scheduler():
         reversal_bot.register_jobs(scheduler)
     except ImportError:
         pass
+    # 분할매수 규칙 계좌(#269) — 배관은 추적 모듈, 규칙·시각은 미추적 모듈. 플래그 꺼짐·규칙 없음이면 무배선.
+    import moat_bot
+    moat_bot.register_jobs(scheduler)
     scheduler.start()
     return scheduler

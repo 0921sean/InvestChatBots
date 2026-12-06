@@ -10,7 +10,8 @@ TRADING_BALANCE = 30_000_000   # 트레이딩(서브) 시드 = 3,000만 (2026-08
 # AI펀드 4봇 경쟁 계좌(P/W/S/Q=id 3~6) — committee(1/2)와 분리. 각 가상 1억.
 _ACCT_ID = {"main": 1, "sub": 2, "P": 3, "W": 4, "S": 5, "Q": 6,
             "대형주": 7, "발굴주": 8, "Q지수": 9,
-            "반전봇": 10}   # 7/8 = 통일 데스크, 9 = Q 지수 스윙, 10 = 실험 규칙봇(#236)
+            "반전봇": 10,   # 7/8 = 통일 데스크, 9 = Q 지수 스윙, 10 = 실험 규칙봇(#236)
+            "해자봇": 11}   # 11 = 분할매수 규칙봇(#269)
 FUND_ACCOUNTS = ("P", "W", "S", "Q")   # (레거시) 4봇 경쟁 계좌 — 통일 데스크로 대체 중
 FUND_SEED = 100_000_000                # 봇당 가상 1억
 # 통일 데스크(대형주/발굴주/Q지수) — v1 대체. 설계 docs/AIFUND_PIVOT.md
@@ -24,7 +25,23 @@ DESK_SEED = 50_000_000                 # 데스크당 가상 5,000만
 Q_INDEX_SEED = 10_000_000              # Q 지수 스윙 소액 계좌(1,000만) — 봇 개성 실험
 REVERSAL_SEED = 10_000_000             # 실험 계좌 시드(#236)
 ACCT_SEED = {"대형주": DESK_SEED, "발굴주": DESK_SEED, "Q지수": Q_INDEX_SEED,
-             "반전봇": REVERSAL_SEED}
+             "반전봇": REVERSAL_SEED, "해자봇": REVERSAL_SEED}   # 해자봇은 반전봇과 같은 시드(#269)
+# 규칙봇 계좌 공개 플래그(#269) — 계좌: 그 계좌를 공개 목록·공개 API에 올리는 env 키. 기본 전부 꺼짐
+# (꺼짐 = 공개 응답에서 제외 — #245 동작 그대로). EXPERIMENTAL_ACCOUNTS(관리자 패널 집계 대상)와는 별개.
+RULE_ACCOUNT_FLAGS = {"반전봇": "PUBLIC_EXPERIMENTAL_BOTS", "해자봇": "MOAT_BOT_ENABLED"}
+
+
+def public_rule_accounts() -> tuple:
+    """공개 플래그가 켜진 규칙봇 계좌. 호출 시점에 env 를 읽는다(기본 빈 튜플)."""
+    return tuple(a for a, key in RULE_ACCOUNT_FLAGS.items()
+                 if os.getenv(key, "false").lower() == "true")
+
+
+def hidden_rule_accounts() -> tuple:
+    """공개 응답에서 빼야 하는 규칙봇 계좌(플래그 꺼진 것)."""
+    pub = public_rule_accounts()
+    return tuple(a for a in dict.fromkeys(EXPERIMENTAL_ACCOUNTS + tuple(RULE_ACCOUNT_FLAGS))
+                 if a not in pub)
 
 
 def _acct_id(account: str) -> int:
@@ -46,6 +63,13 @@ def ensure_reversal_account():
     with _conn() as con:
         con.execute("INSERT OR IGNORE INTO shared_portfolio (id, balance) VALUES (?, ?)",
                     (_ACCT_ID["반전봇"], ACCT_SEED["반전봇"]))
+
+
+def ensure_moat_account():
+    """해자봇 계좌를 시드(INSERT OR IGNORE). 멱등·기존 계좌 무영향. (#269)"""
+    with _conn() as con:
+        con.execute("INSERT OR IGNORE INTO shared_portfolio (id, balance) VALUES (?, ?)",
+                    (_ACCT_ID["해자봇"], ACCT_SEED["해자봇"]))
 
 
 def ensure_desk_accounts():
