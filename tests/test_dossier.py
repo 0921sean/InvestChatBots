@@ -54,16 +54,28 @@ def test_format_balance_sheet_capital_allocation_and_working_capital():
     fin, bs, cf = _frames()
     out = dossier.format_dossier(fin, bs, cf, {}, {"fy_close": [100.0, 80.0, 50.0, None]})
     assert "순현금 30.0B" in out and "차입/자본 0.30" in out and "이자보상배율 41배" in out
-    assert "매출 +14% vs 재고 +30%" in out                  # 재고가 매출보다 빨리 느는지 그대로 보여준다
+    assert "매출 +14% vs 재고 +30%(매출의 6%)" in out       # 재고가 매출보다 빨리 느는지 + 그 재고가 얼마나 큰지
     assert "자사주 매입 25.0B" in out and "배당 12.0B" in out
     assert "[유보이익 — 2년간] 유보이익 변화 60.0B · 같은 기간 시가총액 변화 500.0B" in out
-    assert "[회계연도말 PER] FY23 14 → FY24 16 → FY25 17" in out
+    assert "FY23 14 → FY24 16 → FY25 17" in out
 
 
 def test_format_financial_sector_skips_cashflow_and_debt_lines():
     fin, bs, cf = _frames()
     out = dossier.format_dossier(fin, bs, cf, {"sector": "Financial Services", "marketCap": 1000e9})
     assert "금융업" in out and "잉여현금흐름" not in out and "순현금" not in out
+
+
+def test_format_skips_price_based_ratios_when_currencies_differ():
+    """ADR처럼 재무제표 통화와 주가 통화가 다르면 주가를 섞는 비율은 틀린 값이 된다 — 내보내지 않는다."""
+    fin, bs, cf = _frames()
+    info = {"financialCurrency": "TWD", "currency": "USD", "marketCap": 1000e9, "trailingPE": 20.0,
+            "priceToBook": 68.8, "enterpriseToEbitda": 3.3}
+    out = dossier.format_dossier(fin, bs, cf, info, {"fy_close": [100.0, 80.0, 50.0, None]})
+    assert "재무제표 통화 TWD" in out and "[주의]" in out
+    assert "PER 20.0" in out                                   # 주당 기준 비율은 유효
+    body = out.split("[주의]")[0]
+    assert "잉여현금흐름 수익률" not in body and "PBR" not in body and "[회계연도말 PER" not in body and "[유보이익" not in body
 
 
 def test_format_returns_empty_without_two_years():

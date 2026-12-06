@@ -94,6 +94,8 @@ def format_dossier(fin, bs, cf, info=None, extras=None) -> str:
         return ""
     years = " → ".join(f"FY{str(c)[2:4]}" for c in reversed(cols[:n]))
     is_fin = "financial" in str(info.get("sector") or "").lower()   # 금융업: 현금흐름·차입 지표의 의미가 다르다
+    fcur, pcur = info.get("financialCurrency"), info.get("currency")
+    fx_mismatch = bool(fcur and pcur and fcur != pcur)      # 재무제표 통화 ≠ 주가 통화(ADR 등) → 주가를 섞는 비율은 틀린 값이 된다
     op = _row(fin, "Operating Income", "Total Operating Income As Reported")
     ni = _row(fin, "Net Income Common Stockholders", "Net Income")
     eps = _row(fin, "Diluted EPS", "Basic EPS")
@@ -112,7 +114,7 @@ def format_dossier(fin, bs, cf, info=None, extras=None) -> str:
     invested = _row(bs, "Invested Capital")
     fcf = _row(cf, "Free Cash Flow")
     capex = _row(cf, "Capital Expenditure")
-    out = [f"[다년 재무 — 연간, {years}]"]
+    out = [f"[다년 재무 — 연간, {years}]" + (f" (재무제표 통화 {fcur} — 주가 통화 {pcur}와 다름)" if fx_mismatch else "")]
 
     def line(label, vals, fmt, growth=False):
         if not any(v is not None for v in vals[:n]):
@@ -162,9 +164,13 @@ def format_dossier(fin, bs, cf, info=None, extras=None) -> str:
     # 재고·매출채권이 매출보다 빨리 느는가(최신 연도 전년비)
     def yoy(vals):
         return (vals[0] / vals[1] - 1) if len(vals) >= 2 and vals[0] is not None and vals[1] else None
-    wc = [(lbl, yoy(_row(bs, *names))) for lbl, names in
-          (("재고", ("Inventory",)), ("매출채권", ("Accounts Receivable", "Receivables")))]
-    wc = [f"{lbl} {_pct(g, True)}" for lbl, g in wc if g is not None]
+    wc = []
+    for lbl, names in (("재고", ("Inventory",)), ("매출채권", ("Accounts Receivable", "Receivables"))):
+        vals = _row(bs, *names)
+        g = yoy(vals)
+        if g is not None:
+            share = f", 매출의 {vals[0] / rev[0] * 100:.0f}%" if rev and rev[0] else ""
+            wc.append(f"{lbl} {_pct(g, True)}({share[2:]})" if share else f"{lbl} {_pct(g, True)}")
     if wc and yoy(rev) is not None:
         out.append(f"[운전자본 — 전년 대비] 매출 {_pct(yoy(rev), True)} vs " + " · ".join(wc))
 
@@ -191,7 +197,7 @@ def format_dossier(fin, bs, cf, info=None, extras=None) -> str:
     k = min(n, len(re_), len(fy_close), len(bs_sh)) - 1
     while k >= 1 and None in (re_[k], fy_close[k], bs_sh[k]):
         k -= 1
-    if k >= 1 and None not in (re_[0], fy_close[0], bs_sh[0]):
+    if k >= 1 and not fx_mismatch and None not in (re_[0], fy_close[0], bs_sh[0]):
         d_mcap = fy_close[0] * bs_sh[0] - fy_close[k] * bs_sh[k]
         out.append(f"[유보이익 — {k}년간] 유보이익 변화 {_money(re_[0] - re_[k])} · 같은 기간 시가총액 변화 {_money(d_mcap)}")
 
@@ -205,7 +211,7 @@ def format_dossier(fin, bs, cf, info=None, extras=None) -> str:
     if _num(info.get("numberOfAnalystOpinions")) is not None:
         own.append(f"커버 애널리스트 {int(info['numberOfAnalystOpinions'])}명")
     ins = extras.get("insider_net")
-    if ins and ins[0] is not None:
+    if ins and ins[0] is not None and ins[1]:               # 거래 0건이면 줄 자체를 뺀다
         own.append(f"내부자 보유 6개월 순증감 {ins[0]:+,.0f}주({int(ins[1] or 0)}건 — 부여·옵션 행사 포함)")
     if own:
         out.append("[주주·커버리지] " + " · ".join(own))
@@ -215,10 +221,10 @@ def format_dossier(fin, bs, cf, info=None, extras=None) -> str:
     for key, lbl in (("trailingPE", "PER"), ("forwardPE", "선행 PER"), ("trailingPegRatio", "PEG"),
                      ("priceToBook", "PBR"), ("enterpriseToEbitda", "EV/EBITDA")):
         v = _num(info.get(key))
-        if v is not None and v > 0:
+        if v is not None and v > 0 and not (fx_mismatch and key in ("priceToBook", "enterpriseToEbitda")):
             val.append(f"{lbl} {v:.1f}")
     mcap = _num(info.get("marketCap"))
-    if mcap and fcf and fcf[0] is not None and not is_fin:
+    if mcap and fcf and fcf[0] is not None and not is_fin and not fx_mismatch:
         val.append(f"잉여현금흐름 수익률 {fcf[0] / mcap * 100:.1f}%")
     dy = _num(info.get("dividendYield"))
     if dy:
@@ -228,10 +234,15 @@ def format_dossier(fin, bs, cf, info=None, extras=None) -> str:
         val.append(f"배당성향 {pr * 100:.0f}%")
     if val:
         out.append("[밸류에이션] " + " · ".join(val))
-    band = [(cols[i], fy_close[i] / eps[i]) for i in range(min(n, len(fy_close), len(eps)))
-            if fy_close[i] and eps[i] and eps[i] > 0]
-    if len(band) >= 2:
-        out.append("[회계연도말 PER] " + " → ".join(f"FY{str(c)[2:4]} {p:.0f}" for c, p in reversed(band)))
+    band = [] if fx_mismatch else [(cols[i], fy_close[i] / eps[i]) for i in range(min(n, len(fy_close), len(eps)))
+                                   if fy_close[i] and eps[i] and eps[i] > 0]
+    if len(band) >= 2:                                      # 그 회사의 '평소' PER 범위 — 각 회계연도 말 주가 ÷ 그해 EPS
+        now = _num(info.get("trailingPE"))
+        out.append("[회계연도말 PER — 그해 말 주가÷그해 EPS] "
+                   + " → ".join(f"FY{str(c)[2:4]} {p:.0f}" for c, p in reversed(band))
+                   + (f" → 현재(최근 12개월 이익 기준) {now:.0f}" if now and now > 0 else ""))
+    if fx_mismatch:
+        out.append("[주의] 재무제표와 주가의 통화가 달라 잉여현금흐름 수익률·PBR·EV/EBITDA·연말 PER·시가총액 비교는 생략했다(PER·PEG는 주당 기준이라 유효).")
 
     # 실적 모멘텀
     mom = []
