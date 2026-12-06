@@ -29,6 +29,7 @@ BUY_APPROVAL_REQUIRED = os.getenv("BUY_APPROVAL_REQUIRED", "").lower() in ("1", 
 # M 거시 브리핑 게이트(.env). on이면 매일 아침 블로그 새 글 크롤 + 거시 브리핑 생성(구독 토큰).
 MACRO_BRIEFING_ENABLED = os.getenv("MACRO_BRIEFING_ENABLED", "").lower() in ("1", "true", "yes")
 BLOG_SIGNAL_ENABLED = os.getenv("BLOG_SIGNAL_ENABLED", "").lower() in ("1", "true", "yes")  # M 블로그 시그널(#188): 새 글 → 종목 판단(결재/방향메모)
+DOSSIER_ENABLED = os.getenv("DOSSIER_ENABLED", "").lower() in ("1", "true", "yes")  # 분석봇 입력에 다년 재무 도시에 첨부(#274)
 # 관찰 단계 게이트(.env). on이면 발굴주 매수 판단이 즉시 결재/체결이 아니라 '관찰 등록' →
 # 사이클마다 재관찰(자기 논지 vs 현재) → 최소 OBSERVATION_MIN_REVIEWS회 후에도 확신이면 그때 결재.
 OBSERVATION_REQUIRED = os.getenv("OBSERVATION_REQUIRED", "").lower() in ("1", "true", "yes")
@@ -457,6 +458,22 @@ def build_research_brief(code, name, yf_ticker, market="US"):
     return packet, data.get("business_summary", "")
 
 
+def _with_dossier(code, packet) -> str:
+    """분석봇에게 줄 패킷 = 기존 패킷 + 종목 도시에(#274). 플래그가 꺼져 있거나 도시에가 없으면 그대로.
+    피드·리포트에 올리는 패킷은 건드리지 않는다 — 판단하는 봇의 입력만 넓힌다."""
+    if not DOSSIER_ENABLED or not code:
+        return packet
+    if "[다년 재무" in (packet or ""):                    # 이미 붙어 있음(재호출 방지)
+        return packet
+    try:
+        from dossier import get_dossier
+        body = get_dossier(code)
+    except Exception as e:
+        logger.warning(f"도시에 조회 실패 {code}: {e}")
+        return packet
+    return f"{packet}\n\n{body}" if body else packet
+
+
 def macro_context(max_chars: int = 500) -> str:
     """오늘 거시 브리핑 요지 — 종목 판단에 넣을 '지금 세계에서 무슨 일이 벌어지나'.
     브리핑 재사용이라 추가 LLM 호출 0. 없으면 빈 문자열(무해)."""
@@ -565,6 +582,7 @@ def analyze_stock(code, name, yf_ticker, bot, market="US", brief=None):
     from db import save_thesis
 
     packet, business = brief if brief else build_research_brief(code, name, yf_ticker, market)
+    packet = _with_dossier(code, packet)
     prompt = build_analysis_prompt(name, code, packet, business, macro=macro_context())
     # trim=False: 끝줄 [결정]이 문장단위 트림에 잘리지 않게(잘리면 관망 오폴백·메시지 끊김)
     reasoning = call_agent(bot, AGENT_PROFILES[bot]["system"], prompt, model="sonnet", trim=False)
@@ -1392,7 +1410,7 @@ def run_observation_review(market="US"):
                      f"{_tk(code, name)} — {OBSERVATION_MAX_DAYS}일을 지켜봤는데 확신이 안 섭니다. 결정 못 하는 것도 결정이니 관찰 접겠습니다.")
             continue
         brief = build_research_brief(code, name, code, market)          # 현재 데이터로 재평가
-        packet = (brief or ("", ""))[0]
+        packet = _with_dossier(code, (brief or ("", ""))[0])
         price = fetch_stock_price(code if market == "US" else f"{code}.KS")
         bots = [b for b in (obs.get("bots") or "").split(",") if b]
         verdicts, notes = {}, {}
@@ -2594,7 +2612,7 @@ def _deep_study(bot, code, name, first_reasoning, brief):
     try:
         from agents import call_agent
         from prompts import AGENT_PROFILES
-        packet = (brief or ("", ""))[0]
+        packet = _with_dossier(code, (brief or ("", ""))[0])
         _macro = macro_context(400)
         prompt = (f"방금 너는 {name} ({code})에 매수 판단을 내렸다:\n{first_reasoning}\n\n"
                   f"데이터:\n{packet}\n\n"
