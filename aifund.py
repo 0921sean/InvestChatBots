@@ -2730,3 +2730,14 @@ def _snapshot_fund_nav():
             record_fund_nav(acct, today, cash + inv)
         except Exception as e:
             logger.warning(f"NAV 스냅샷 실패 {acct}: {e}")
+    try:                                                # 공개 규칙봇 계좌 — 현금 + 보유 평가액(가격 없으면 원가)
+        from db import public_rule_accounts
+        for acct in public_rule_accounts():
+            cash = (get_shared_portfolio(acct) or {}).get("balance") or 0
+            val = 0.0
+            for p in get_open_positions(account=acct):
+                amt = p.get("amount") or 0; ep = p.get("entry_price") or 0; cp = p.get("current_price") or ep
+                val += amt * (cp / ep) if ep else amt
+            record_fund_nav(acct, today, cash + val)
+    except Exception as e:
+        logger.warning(f"NAV 스냅샷 실패(규칙봇): {e}")
