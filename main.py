@@ -722,11 +722,11 @@ def _refresh_prices_bg():
         return                                # 이미 갱신 중 → 중복 호출 무시
     try:
         from fetchers import fetch_position_prices
-        from db import DESK_ACCOUNTS
+        from db import DESK_ACCOUNTS, public_rule_accounts
         # 라이브 화면은 데스크 계좌(대형주·발굴주·Q지수)라 이쪽을 먼저 갱신한다.
         # committee 옛 포지션까지 합치면 100+종목이라(종목당 ~1초) 데스크가 영영 안 채워지던 문제.
         desk_pos = []
-        for _acct in DESK_ACCOUNTS:
+        for _acct in DESK_ACCOUNTS + public_rule_accounts():   # 공개된 규칙봇 계좌도 화면에 나온다(#269)
             desk_pos += [p for p in get_open_positions(account=_acct) if p["status"] == "open"]
         if desk_pos:
             _price_cache = {**_price_cache, **fetch_position_prices(desk_pos)}   # 데스크 먼저 반영
@@ -756,6 +756,38 @@ def _strip_private_fields(positions):
         for f in _PRIVATE_POSITION_FIELDS:
             p.pop(f, None)
     return positions
+
+
+# 규칙봇 계좌의 저장된 사유 문구는 규칙(조건·수치)을 그대로 담는다 — 공개 응답에선 중립 문구로
+# 바꾼다(#269). 원문은 DB에 그대로 남고 관리자 패널(/api/experimental)은 이 경로를 타지 않는다.
+# 여기 없는 계좌는 사유를 처음부터 중립 문구로만 기록한다.
+_RULE_REASON_MASK = {"반전봇": ("규칙 기반 가상 매수", "규칙 기반 가상 매도")}
+
+
+def _mask_rule_reasons(positions):
+    """공개 응답용 — 규칙봇 계좌 포지션의 매수·매도 사유를 중립 문구로 치환."""
+    for p in positions:
+        mask = _RULE_REASON_MASK.get(p.get("account"))
+        if not mask:
+            continue
+        if p.get("reasoning"):
+            p["reasoning"] = mask[0]
+        if p.get("exit_reasoning"):
+            p["exit_reasoning"] = mask[1]
+    return positions
+
+
+def _rule_account_rows(acct, closed_keep=30):
+    """공개 규칙봇 계좌 패널용 — 열린 포지션 전부 + 최근 청산 일부.
+    분할매수 계좌는 열린 행이 많아 데스크처럼 '최근 30행'으로 자르면 보유가 잘린다."""
+    out, n_closed = [], 0
+    for p in get_all_positions(500, account=acct):
+        if p.get("status") != "open":
+            n_closed += 1
+            if n_closed > closed_keep:
+                continue
+        out.append(p)
+    return out
 
 
 def _enrich_positions(positions):
@@ -802,9 +834,10 @@ def api_portfolio():
 
 @app.get("/api/positions")
 def api_positions():
-    from db import EXPERIMENTAL_ACCOUNTS
-    rows = [p for p in get_all_positions(60) if p.get("account") not in EXPERIMENTAL_ACCOUNTS]
-    return _strip_private_fields(rows[:50])
+    from db import hidden_rule_accounts
+    hidden = hidden_rule_accounts()            # 공개 플래그가 꺼진 규칙봇 계좌(기본: 전부) — #245·#269
+    rows = [p for p in get_all_positions(60) if p.get("account") not in hidden]
+    return _strip_private_fields(_mask_rule_reasons(rows[:50]))
 
 
 @app.get("/api/fund-report")
@@ -865,11 +898,15 @@ def api_fund():
     """AI펀드 4봇 경쟁 계좌(P/W/S/Q) — 각 잔액·수익률·보유. (NEW_DESK 개발 중, 읽기전용 관전)"""
     global _price_cache, _price_cache_at
     from db import (DESK_ACCOUNTS, DESK_SEED, ACCT_SEED, get_shared_portfolio,
-                    get_recent_messages, get_fund_nav_history)
+                    get_recent_messages, get_fund_nav_history, public_rule_accounts)
+    rule_accts = public_rule_accounts()                 # 공개 플래그 켜진 규칙봇 계좌(#269) — 기본 ()
     # 캐시 만료 or 캐시에 없는 종목(갓 매수) 있으면 백그라운드 갱신 트리거 (응답은 즉시)
     desk_rows = {acct: get_all_positions(30, account=acct) for acct in DESK_ACCOUNTS}
+    for acct in rule_accts:
+        desk_rows[acct] = _mask_rule_reasons(_rule_account_rows(acct))
     _ensure_prices([p for rows in desk_rows.values() for p in rows])
-    acct_color = {"대형주": "#5aa9e6", "발굴주": "#e08a3c", "Q지수": "#4bbf8a"}
+    acct_color = {"대형주": "#5aa9e6", "발굴주": "#e08a3c", "Q지수": "#4bbf8a",
+                  "반전봇": "#d2a8ff", "해자봇": "#7ee787"}
     # 봇별 출근/퇴근: 각 봇의 최신 fund 내레이션이 '퇴근'이면 off, 그 외 발화 있으면 working.
     # → 06 대형주엔 S가 발화 없어 자동 off, Q는 핸드오프 후 출근 멘트로 on. (스케줄러 무배선 상태에서도 피드가 진실원천)
     recent = get_recent_messages(60, desk="fund")
@@ -881,7 +918,7 @@ def api_fund():
         return c is not None and "퇴근" not in c
     session = "working" if any(_bot_working(b) for b in ("A", "P", "W", "H", "S", "Q")) else "off"
     accounts = {}
-    for acct in DESK_ACCOUNTS:                            # 대형주 / 발굴주 — v1 포트폴리오 패널 그대로 씀
+    for acct in DESK_ACCOUNTS + rule_accts:               # 대형주 / 발굴주 (+ 공개된 규칙봇 계좌) — v1 포트폴리오 패널 그대로 씀
         pf = get_shared_portfolio(acct)
         rows = _enrich_positions(desk_rows[acct])
         from db import get_restructure_realized
@@ -904,7 +941,7 @@ def api_fund():
         }
     # Members 로스터 — 단일 알파벳 + 역할 + 모델 + 픽 평균 수익률%(성과 배지). A=비매매.
     import ranks
-    all_pos = [p for a in accounts.values() for p in a["positions"]]
+    all_pos = [p for name, a in accounts.items() if name in DESK_ACCOUNTS for p in a["positions"]]   # 픽 성과는 데스크만
     ret = ranks.compute_returns(all_pos)
     from aifund import pub_letter
     _R = {"A": "애널리스트·종목발굴", "P": "성장주 판단", "W": "가치주 판단",
@@ -922,6 +959,9 @@ def api_fund():
             ("M", "#8b8cf0", "Claude Haiku"), ("R", "#e0637c", "Claude Haiku"),
         ]
     ]
+    for acct in rule_accts:                             # 공개된 규칙봇도 멤버 목록에(#269) — LLM 없음·픽 성과 미집계
+        roster.append({"bot": acct, "name": acct, "color": acct_color.get(acct, "#8b949e"),
+                       "model": "규칙 기반", "role": "가상 계좌", "ret": None, "working": False})
     # 현재 섹터 박스 = 대형주 데스크 진행형(오늘 섹터 합의 리포트에서 도출 — 스케줄러 무배선에도 활동이 진실원천)
     import aifund
     from db import get_fund_reports

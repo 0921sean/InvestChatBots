@@ -1998,6 +1998,7 @@ function renderFundMembers(d) {
   add('나', '#fbbf24', '감독', '', null, false);                // '나'(감독) 유지
 }
 // 대형주/발굴주 = v1 포트폴리오 패널(_renderPfAccount) 그대로 재사용, 탭만 교체
+const _FUND_DESKS = ['대형주', '발굴주'];
 function renderFundPortfolio(d) {
   window._pfData = d.accounts || {};
   if (!window._fundDesk) window._fundDesk = '대형주';
@@ -2006,15 +2007,32 @@ function renderFundPortfolio(d) {
   if (t1) { t1.innerHTML = '📈 대형주'; t1.onclick = () => setFundDesk('대형주'); }
   if (t2) { t2.innerHTML = '🔍 발굴주'; t2.onclick = () => setFundDesk('발굴주'); }
   if (t3) t3.style.display = 'none';
-  const lbl = document.getElementById('market-status-label');
-  if (lbl) lbl.textContent = '시가 평가 · 각 시드 ₩50,000,000';
+  // 규칙봇 가상 계좌(#269) — 서버가 계좌를 내려줄 때만 탭이 생긴다(플래그 꺼짐 = 키 없음 = 탭 없음)
+  const box = t1 && t1.parentElement;
+  const extras = Object.keys(window._pfData).filter(a => !_FUND_DESKS.includes(a));
+  if (box) {
+    box.querySelectorAll('.pf-tab-extra').forEach(b => { if (!extras.includes(b.dataset.acct)) b.remove(); });
+    const have = [...box.querySelectorAll('.pf-tab-extra')].map(b => b.dataset.acct);
+    extras.filter(a => !have.includes(a)).forEach(a => {
+      const b = document.createElement('button');
+      b.className = 'pf-acct-btn pf-tab-extra'; b.dataset.acct = a; b.textContent = '🤖 ' + a;
+      b.onclick = () => setFundDesk(a);
+      box.appendChild(b);
+    });
+  }
+  if (!window._pfData[window._fundDesk]) window._fundDesk = '대형주';
   setFundDesk(window._fundDesk);
 }
 function setFundDesk(acct) {
   window._fundDesk = acct;
   const set = (id, on) => { const e = document.getElementById(id); if (e) e.classList.toggle('active', on); };
   set('pf-tab-main', acct === '대형주'); set('pf-tab-sub', acct === '발굴주');
-  if (window._pfData && window._pfData[acct]) _renderPfAccount(acct);
+  document.querySelectorAll('.pf-tab-extra').forEach(b => b.classList.toggle('active', b.dataset.acct === acct));
+  const lbl = document.getElementById('market-status-label'), d = (window._pfData || {})[acct];
+  if (lbl) lbl.textContent = (_FUND_DESKS.includes(acct) || !d)
+    ? '시가 평가 · 각 시드 ₩50,000,000'
+    : `시가 평가 · 시드 ₩${Math.round(d.initial_balance || 0).toLocaleString()} · 규칙 기반 가상 계좌`;
+  if (d) _renderPfAccount(acct);
 }
 async function loadFund(pre) {
   try {
