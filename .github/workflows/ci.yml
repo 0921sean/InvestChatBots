@@ -55,3 +55,4 @@ jobs:
           tests/test_moat_bot.py
           tests/test_rule_account_return.py
           tests/test_dossier.py
+          tests/test_blog_recall.py
