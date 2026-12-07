@@ -168,6 +168,23 @@ def get_stock_name(code: str) -> str | None:
     return row[0] if row and row[0] else None
 
 
+def save_dossier_cache(code: str, body: str):
+    """종목 도시에 캐시 저장(#274)."""
+    from datetime import datetime
+    with _conn() as con:
+        con.execute(
+            "INSERT INTO dossier_cache (code, built_at, body) VALUES (?,?,?) "
+            "ON CONFLICT(code) DO UPDATE SET built_at=excluded.built_at, body=excluded.body",
+            (code, datetime.now().isoformat(timespec="seconds"), body))
+
+
+def get_dossier_cache(code: str) -> dict | None:
+    """종목 도시에 캐시 조회 → {'built_at','body'} 또는 None."""
+    with _conn() as con:
+        row = con.execute("SELECT built_at, body FROM dossier_cache WHERE code=?", (code,)).fetchone()
+    return {"built_at": row[0], "body": row[1]} if row else None
+
+
 def _conn():
     path = os.getenv("DB_PATH", "investchat.db")
     return sqlite3.connect(path)
@@ -940,6 +957,11 @@ def init_db():
             date TEXT,                                 -- 마지막 갱신일(KST)
             data TEXT,                                 -- JSON: 재무 키만
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS dossier_cache (
+            code TEXT PRIMARY KEY,                     -- 종목 도시에(다년 재무 요약) 캐시(#274) — 주 1회 갱신
+            built_at TEXT,                             -- 생성 시각(ISO, 로컬)
+            body TEXT
         );
         CREATE TABLE IF NOT EXISTS stock_names (
             code TEXT PRIMARY KEY,                     -- 종목 회사명 영속 캐시(이름은 안 변함 → yfinance .info 반복 제거)
