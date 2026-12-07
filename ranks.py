@@ -5,6 +5,7 @@
 - 발굴주 "발굴주 매수 (P,W)"        → P·W
 - 대형주 "Q 되돌림 진입 · 관심 P,W,H" → Q(집행)·P·W·H(관심등록)
 - 승계   "committee 승계 (실적왕…)"   → H(구 실적왕)
+- 결재   "오너 승인 매수 (M) · 논지…"  → M  (낱글자는 머리말·'관심' 구간에서만 읽는다)
 수익률 = 청산이면 실현(pnl_pct), 보유면 평가(unrealized_pnl_pct). 값 없으면 픽에서 제외.
 """
 import re
@@ -20,7 +21,7 @@ _LADDER = [
     (0.0, "주임"),
 ]
 _BASE = "신입"                       # 픽 없음 or 평균 손실
-_LETTERS = {"P", "W", "H", "S", "Q"}
+_LETTERS = {"P", "W", "H", "S", "Q", "G", "M"}   # G·M 추가(#276) — 빠져 있어 두 담당의 픽이 집계되지 않았다
 
 
 def _approvers(reasoning: str) -> set:
@@ -32,7 +33,10 @@ def _approvers(reasoning: str) -> set:
     m = re.search(r"\(([^)]*)\)", r)  # "(P,W)" 그룹
     if m:
         apprs |= {t.strip() for t in m.group(1).split(",") if t.strip() in _LETTERS}
-    for tok in r.replace("·", " ").replace(",", " ").split():  # "Q 진입", "관심 P W H"
+    # 낱글자 토큰은 머리말과 '관심 …' 구간에서만 찾는다 — 뒤에 붙는 긴 논지 문장 속 낱글자를 찬성봇으로 오인하지 않게(#276)
+    segs = r.split(" · ")
+    scan = " ".join([segs[0]] + [s for s in segs[1:] if s.lstrip().startswith("관심")])
+    for tok in scan.replace("·", " ").replace(",", " ").split():  # "Q 진입", "관심 P W H"
         if tok in _LETTERS:
             apprs.add(tok)
     return apprs

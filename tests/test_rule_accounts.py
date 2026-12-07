@@ -103,3 +103,17 @@ def test_pick_ranking_ignores_rule_accounts(env, monkeypatch):
     monkeypatch.setenv("PUBLIC_EXPERIMENTAL_BOTS", "true")
     on = [m for m in main.api_fund()["roster"] if m["name"] != "반전봇"]
     assert on == off
+
+
+def test_member_return_covers_full_history_not_only_listed_rows(env):
+    """봇별 수익률은 계좌 전체 이력으로 계산한다(#276) — 화면 표시용 최근 30건 밖의 매매도 포함."""
+    db, main = env
+    pid, _ = db.buy_shared_position("옛픽", "OLD", 100.0, 1_000_000, "발굴주 매수 (W)", "US", account="발굴주")
+    db.sell_shared_position(pid, 150.0, "익절")                       # W의 유일한 픽: +50%
+    for i in range(31):                                              # 그 뒤로 31건 — 옛 픽이 표시 목록 밖으로 밀린다
+        db.buy_shared_position(f"새픽{i}", f"N{i}", 10.0, 10_000, "발굴주 매수 (S)", "US", account="발굴주")
+    fund = main.api_fund()
+    assert len(fund["accounts"]["발굴주"]["positions"]) == 30         # 표시 목록은 그대로 30건
+    by = {m["bot"]: m["ret"] for m in fund["roster"]}
+    from aifund import pub_letter
+    assert by[pub_letter("W")] == 50.0                               # 30건 밖으로 밀린 청산 건이 수익률에 남아 있다
