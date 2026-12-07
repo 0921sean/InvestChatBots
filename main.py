@@ -913,10 +913,12 @@ def api_fund():
                     get_recent_messages, get_fund_nav_history, public_rule_accounts)
     rule_accts = public_rule_accounts()                 # 공개 플래그 켜진 규칙봇 계좌(#269) — 기본 ()
     # 캐시 만료 or 캐시에 없는 종목(갓 매수) 있으면 백그라운드 갱신 트리거 (응답은 즉시)
-    desk_rows = {acct: get_all_positions(30, account=acct) for acct in DESK_ACCOUNTS}
+    desk_full = {acct: get_all_positions(100_000, account=acct) for acct in DESK_ACCOUNTS}   # 봇별 수익률은 전체 이력으로(#276)
+    desk_rows = {acct: rows[:30] for acct, rows in desk_full.items()}                         # 화면 표시는 최근 30건
     for acct in rule_accts:
         desk_rows[acct] = _mask_rule_reasons(_rule_account_rows(acct))
-    _ensure_prices([p for rows in desk_rows.values() for p in rows])
+    _ensure_prices([p for rows in desk_rows.values() for p in rows]
+                   + [p for rows in desk_full.values() for p in rows[30:] if p.get("status") == "open"])
     acct_color = {"대형주": "#5aa9e6", "발굴주": "#e08a3c", "Q지수": "#4bbf8a",
                   "반전봇": "#d2a8ff", "해자봇": "#7ee787"}
     # 봇별 출근/퇴근: 각 봇의 최신 fund 내레이션이 '퇴근'이면 off, 그 외 발화 있으면 working.
@@ -953,7 +955,7 @@ def api_fund():
         }
     # Members 로스터 — 단일 알파벳 + 역할 + 모델 + 픽 평균 수익률%(성과 배지). A=비매매.
     import ranks
-    all_pos = [p for name, a in accounts.items() if name in DESK_ACCOUNTS for p in a["positions"]]   # 픽 성과는 데스크만
+    all_pos = _enrich_positions([p for rows in desk_full.values() for p in rows])   # 픽 성과는 데스크만 — 표시 30건이 아니라 전체 이력(#276)
     ret = ranks.compute_returns(all_pos)
     from aifund import pub_letter
     _R = {"A": "애널리스트·종목발굴", "P": "성장주 판단", "W": "가치주 판단",
