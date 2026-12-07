@@ -764,6 +764,10 @@ def _strip_private_fields(positions):
 _RULE_REASON_MASK = {"반전봇": ("규칙 기반 가상 매수", "규칙 기반 가상 매도")}
 
 
+# 멤버 목록 표기(모델·역할) — 여기 없는 계좌는 ("규칙 기반", "가상 계좌"). 자산배분 계좌는 규칙이 아니라 담당이 판단한다(#278).
+_RULE_ROSTER_LABEL = {"자산배분": ("Claude", "자산 배분 가상 계좌")}
+
+
 def _mask_rule_reasons(positions):
     """공개 응답용 — 규칙봇 계좌 포지션의 매수·매도 사유를 중립 문구로 치환."""
     for p in positions:
@@ -920,7 +924,7 @@ def api_fund():
     _ensure_prices([p for rows in desk_rows.values() for p in rows]
                    + [p for rows in desk_full.values() for p in rows[30:] if p.get("status") == "open"])
     acct_color = {"대형주": "#5aa9e6", "발굴주": "#e08a3c", "Q지수": "#4bbf8a",
-                  "반전봇": "#d2a8ff", "해자봇": "#7ee787"}
+                  "반전봇": "#d2a8ff", "해자봇": "#7ee787", "자산배분": "#8b8cf0"}
     # 봇별 출근/퇴근: 각 봇의 최신 fund 내레이션이 '퇴근'이면 off, 그 외 발화 있으면 working.
     # → 06 대형주엔 S가 발화 없어 자동 off, Q는 핸드오프 후 출근 멘트로 on. (스케줄러 무배선 상태에서도 피드가 진실원천)
     recent = get_recent_messages(60, desk="fund")
@@ -978,8 +982,9 @@ def api_fund():
         r_ = _rule_account_return(a_)                   # 누적 수익률%(실현+평가, 시드 대비)
         if acct in accounts:
             accounts[acct]["return_pct"] = r_
+        _model, _role = _RULE_ROSTER_LABEL.get(acct, ("규칙 기반", "가상 계좌"))
         roster.append({"bot": acct, "name": acct, "color": acct_color.get(acct, "#8b949e"),
-                       "model": "규칙 기반", "role": "가상 계좌", "ret": r_, "working": False})
+                       "model": _model, "role": _role, "ret": r_, "working": False})
     # 현재 섹터 박스 = 대형주 데스크 진행형(오늘 섹터 합의 리포트에서 도출 — 스케줄러 무배선에도 활동이 진실원천)
     import aifund
     from db import get_fund_reports

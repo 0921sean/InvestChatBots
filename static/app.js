@@ -2031,7 +2031,7 @@ function setFundDesk(acct) {
   const lbl = document.getElementById('market-status-label'), d = (window._pfData || {})[acct];
   if (lbl) lbl.textContent = (_FUND_DESKS.includes(acct) || !d)
     ? '시가 평가 · 각 시드 ₩50,000,000'
-    : `시가 평가 · 시드 ₩${Math.round(d.initial_balance || 0).toLocaleString()} · 규칙 기반 가상 계좌`;
+    : `시가 평가 · 시드 ₩${Math.round(d.initial_balance || 0).toLocaleString()} · ${acct === '자산배분' ? '자산 배분' : '규칙 기반'} 가상 계좌`;
   if (d) _renderPfAccount(acct);
 }
 async function loadFund(pre) {
