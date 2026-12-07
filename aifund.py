@@ -29,6 +29,9 @@ BUY_APPROVAL_REQUIRED = os.getenv("BUY_APPROVAL_REQUIRED", "").lower() in ("1", 
 # M 거시 브리핑 게이트(.env). on이면 매일 아침 블로그 새 글 크롤 + 거시 브리핑 생성(구독 토큰).
 MACRO_BRIEFING_ENABLED = os.getenv("MACRO_BRIEFING_ENABLED", "").lower() in ("1", "true", "yes")
 BLOG_SIGNAL_ENABLED = os.getenv("BLOG_SIGNAL_ENABLED", "").lower() in ("1", "true", "yes")  # M 블로그 시그널(#188): 새 글 → 종목 판단(결재/방향메모)
+DOSSIER_ENABLED = os.getenv("DOSSIER_ENABLED", "").lower() in ("1", "true", "yes")  # 분석봇 입력에 다년 재무 도시에 첨부(#274)
+BLOG_RECALL_ENABLED = os.getenv("BLOG_RECALL_ENABLED", "").lower() in ("1", "true", "yes")  # 블로그 리더: 글 전문 + 같은 주제 과거 글 회상(#274)
+BLOG_SIGNAL_MODEL = os.getenv("BLOG_SIGNAL_MODEL", "sonnet")   # 블로그 리더 모델(하루 한두 콜 — 깊게 읽히려면 상위 모델)
 # 관찰 단계 게이트(.env). on이면 발굴주 매수 판단이 즉시 결재/체결이 아니라 '관찰 등록' →
 # 사이클마다 재관찰(자기 논지 vs 현재) → 최소 OBSERVATION_MIN_REVIEWS회 후에도 확신이면 그때 결재.
 OBSERVATION_REQUIRED = os.getenv("OBSERVATION_REQUIRED", "").lower() in ("1", "true", "yes")
@@ -457,6 +460,22 @@ def build_research_brief(code, name, yf_ticker, market="US"):
     return packet, data.get("business_summary", "")
 
 
+def _with_dossier(code, packet) -> str:
+    """분석봇에게 줄 패킷 = 기존 패킷 + 종목 도시에(#274). 플래그가 꺼져 있거나 도시에가 없으면 그대로.
+    피드·리포트에 올리는 패킷은 건드리지 않는다 — 판단하는 봇의 입력만 넓힌다."""
+    if not DOSSIER_ENABLED or not code:
+        return packet
+    if "[다년 재무" in (packet or ""):                    # 이미 붙어 있음(재호출 방지)
+        return packet
+    try:
+        from dossier import get_dossier
+        body = get_dossier(code)
+    except Exception as e:
+        logger.warning(f"도시에 조회 실패 {code}: {e}")
+        return packet
+    return f"{packet}\n\n{body}" if body else packet
+
+
 def macro_context(max_chars: int = 500) -> str:
     """오늘 거시 브리핑 요지 — 종목 판단에 넣을 '지금 세계에서 무슨 일이 벌어지나'.
     브리핑 재사용이라 추가 LLM 호출 0. 없으면 빈 문자열(무해)."""
@@ -565,6 +584,7 @@ def analyze_stock(code, name, yf_ticker, bot, market="US", brief=None):
     from db import save_thesis
 
     packet, business = brief if brief else build_research_brief(code, name, yf_ticker, market)
+    packet = _with_dossier(code, packet)
     prompt = build_analysis_prompt(name, code, packet, business, macro=macro_context())
     # trim=False: 끝줄 [결정]이 문장단위 트림에 잘리지 않게(잘리면 관망 오폴백·메시지 끊김)
     reasoning = call_agent(bot, AGENT_PROFILES[bot]["system"], prompt, model="sonnet", trim=False)
@@ -1392,7 +1412,7 @@ def run_observation_review(market="US"):
                      f"{_tk(code, name)} — {OBSERVATION_MAX_DAYS}일을 지켜봤는데 확신이 안 섭니다. 결정 못 하는 것도 결정이니 관찰 접겠습니다.")
             continue
         brief = build_research_brief(code, name, code, market)          # 현재 데이터로 재평가
-        packet = (brief or ("", ""))[0]
+        packet = _with_dossier(code, (brief or ("", ""))[0])
         price = fetch_stock_price(code if market == "US" else f"{code}.KS")
         bots = [b for b in (obs.get("bots") or "").split(",") if b]
         verdicts, notes = {}, {}
@@ -2283,21 +2303,43 @@ def run_blog_stock_review(batch: int = 6):
             except Exception as e:
                 logger.warning(f"본문 풀페치 실패 {p.get('title', '')[:30]}: {e}")
 
+    head, tail = (4800, 1600) if BLOG_RECALL_ENABLED else (1300, 1200)   # 회상 모드는 사실상 전문을 읽힌다
+
     def _slice(c):
         c = c or ""
-        if len(c) <= 2600:
+        if len(c) <= head + tail + 100:
             return c
-        return c[:1300] + "\n…(중략)…\n" + c[-1200:]     # 결론(한줄 코멘트)이 글 끝에 있는 스타일
+        return c[:head] + "\n…(중략)…\n" + c[-tail:]     # 결론(한줄 코멘트)이 글 끝에 있는 스타일
 
-    blog_txt = "\n\n───\n\n".join(
-        f"[{p.get('post_date', '')}] {p.get('title', '')}\n{_slice(p.get('content'))}"
-        for p in posts)
+    corpus = None
+    if BLOG_RECALL_ENABLED:                               # 같은 주제의 과거 글 회상(LLM 0콜). 실패해도 새 글만으로 계속
+        try:
+            import blog_recall
+            corpus = blog_recall.load_corpus()
+        except Exception as e:
+            logger.warning(f"블로그 회상 코퍼스 로드 실패: {e}")
+
+    def _block(p):
+        txt = f"[{p.get('post_date', '')}] {p.get('title', '')}\n{_slice(p.get('content'))}"
+        if corpus:
+            rb = blog_recall.recall_block(p, corpus)
+            if rb:
+                txt += "\n\n" + rb
+        return txt
+
+    blog_txt = "\n\n───\n\n".join(_block(p) for p in posts)
+    sysp = _BLOG_SIGNAL_SYS
+    try:                                                  # 리더의 판단 기준은 비공개 모듈에 있으면 그쪽을 쓴다
+        from strategy_private import BLOG_SIGNAL_PLAYBOOK
+        sysp = BLOG_SIGNAL_PLAYBOOK or sysp
+    except ImportError:
+        pass
     try:
         from agents import _call_claude_cli
-        out = _call_claude_cli(_BLOG_SIGNAL_SYS,
+        out = _call_claude_cli(sysp,
                                f"오늘은 {today}다. 읽을 글 {len(posts)}편(글 머리의 날짜 주의 — 옛 글일 수 있다):\n\n"
                                f"{blog_txt}\n\n각 글을 판단해 JSON 배열로.",
-                               timeout=180, model="sonnet")
+                               timeout=300 if BLOG_RECALL_ENABLED else 180, model=BLOG_SIGNAL_MODEL)
     except Exception as e:
         logger.warning(f"블로그 시그널 실패: {e}")
         return {"error": str(e)}                          # 미독 유지 → 다음 라운드 재시도
@@ -2331,9 +2373,9 @@ def run_blog_stock_review(batch: int = 6):
             name0 = stock_name(code) or code
             if age > SIGNAL_STALE_DAYS:                        # 옛 글 매수 금지(#217) — 검증 없이 무조건 메모
                 log_decision("블로그시그널", "M", code, name0, "매수후보→메모(옛 글)",
-                             f"{age}일 전 글 — 새 글만 매수(오너 규칙)", packet=title, model="sonnet")
+                             f"{age}일 전 글 — 새 글만 매수(오너 규칙)", packet=title, model=BLOG_SIGNAL_MODEL)
                 _narrate("M", f"🧭 {age}일 전 글에서 {_tk(code, name0)} 아이디어를 봤습니다 — 좋은 논지지만 "
-                              f"옛 글로는 사지 않기로 했으니 메모로만 남깁니다.", model="sonnet")
+                              f"옛 글로는 사지 않기로 했으니 메모로만 남깁니다.", model=BLOG_SIGNAL_MODEL)
                 noted.append(title)
                 continue
             post_date = (src or {}).get("post_date") or today
@@ -2342,7 +2384,7 @@ def run_blog_stock_review(batch: int = 6):
                 _narrate("M", f"읽던 글에서 {code} 아이디어를 봤는데 시세 확인이 안 되네요 — 접어둡니다.")
                 continue
             name = stock_name(code) or code
-            log_decision("블로그시그널", "M", code, name, "매수후보", thesis, packet=title, model="sonnet")
+            log_decision("블로그시그널", "M", code, name, "매수후보", thesis, packet=title, model=BLOG_SIGNAL_MODEL)
             ok = _submit_buy_approval("발굴주", "발굴주", name, code, price, _desk_amount("발굴주"),
                                       ["M"], "US", stock_desc=f"블로그에서 출발한 아이디어입니다 — {title}",
                                       reason=thesis, speaker="M", asof=post_date,
@@ -2354,8 +2396,8 @@ def run_blog_stock_review(batch: int = 6):
             note = (sig.get("note") or "").strip()
             if not note:
                 continue
-            log_decision("블로그시그널", "M", sig.get("ticker") or "-", title, "방향메모", note, model="sonnet")
-            _narrate("M", f"🧭 읽던 글 하나가 눈에 걸립니다 — {note[:250]}", model="sonnet")
+            log_decision("블로그시그널", "M", sig.get("ticker") or "-", title, "방향메모", note, model=BLOG_SIGNAL_MODEL)
+            _narrate("M", f"🧭 읽던 글 하나가 눈에 걸립니다 — {note[:250]}", model=BLOG_SIGNAL_MODEL)
             noted.append(title)
     return {"posts": len(posts), "submitted": submitted, "noted": noted}
 
@@ -2594,7 +2636,7 @@ def _deep_study(bot, code, name, first_reasoning, brief):
     try:
         from agents import call_agent
         from prompts import AGENT_PROFILES
-        packet = (brief or ("", ""))[0]
+        packet = _with_dossier(code, (brief or ("", ""))[0])
         _macro = macro_context(400)
         prompt = (f"방금 너는 {name} ({code})에 매수 판단을 내렸다:\n{first_reasoning}\n\n"
                   f"데이터:\n{packet}\n\n"
