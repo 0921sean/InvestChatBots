@@ -459,6 +459,14 @@ def api_event(request: Request, e: str = "", v: int = 0):
     return {"ok": True}
 
 
+@app.get("/r/{dispatch_id}")
+def mail_redirect(dispatch_id: str, h: str = ""):
+    """메일 링크용 리다이렉트(#281) — /r/{발송 ID}?h={훅 유형} → /?s=mail_{훅 유형}. h가 없으면 /?s=mail.
+    목적지는 항상 이 사이트의 '/'다 — 받은 값은 출처 태그로만 쓰고 주소로 쓰지 않는다(오픈 리다이렉트 방지)."""
+    from db import _normalize_source
+    return RedirectResponse("/?s=" + _normalize_source("mail_" + h).rstrip("_"), status_code=302)
+
+
 def _cipher_agent_names(rows):
     """펀드 봇 이니셜(A/P/W/H/S/Q/M)을 공개 표기(ROT13)로 — 위원회 한글명 등은 그대로. 표시용."""
     from aifund import pub_letter
