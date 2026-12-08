@@ -1921,11 +1921,50 @@ function _sendVisitBeacon() {
   try {
     // URL은 init에서 이미 정리되므로, 먼저 캡처해 둔 _visitSource를 우선 사용
     const s = (window._visitSource || new URLSearchParams(location.search).get('s') || '').trim();
-    const url = '/api/visit' + (s ? ('?s=' + encodeURIComponent(s)) : '');
+    // 떠나온 곳(#281) — 호스트만 보낸다(전체 주소·쿼리는 보내지 않음). 같은 사이트 안 이동은 제외.
+    let r = '';
+    try { r = document.referrer ? new URL(document.referrer).host : ''; } catch (_) {}
+    if (r === location.host) r = '';
+    const q = new URLSearchParams();
+    if (s) q.set('s', s);
+    if (r) q.set('r', r);
+    const url = '/api/visit' + (q.toString() ? ('?' + q) : '');
     if (navigator.sendBeacon) navigator.sendBeacon(url);
     else _origFetch(url, { method: 'POST', keepalive: true, credentials: 'same-origin' });
   } catch (_) {}
 }
+
+// ── 행동 계측(#281) — 체류 시간 + 핵심 클릭 5종 ─────────────
+// 이벤트 이름(과 체류 초)만 보낸다. 무엇을 눌렀는지·무엇을 입력했는지는 보내지 않는다.
+// 기존 핸들러는 건드리지 않고 문서 단위 리스너 하나로 잡는다. 봇·오너 제외는 서버가 한다.
+const _evSent = new Set();
+function _track(name) {                       // 이벤트 종류별로 페이지 로드당 1회
+  if (_evSent.has(name) || !navigator.sendBeacon) return;
+  _evSent.add(name);
+  try { navigator.sendBeacon('/api/event?e=' + name); } catch (_) {}
+}
+const _EV_TARGETS = [
+  ['#pf-tab-main, #pf-tab-sub, #pf-tab-all, .pf-tab-extra', 'acct_tab'],     // 계좌 탭 전환
+  ['.pos-item', 'reason_open'],                                              // 매수이유 모달
+  ['#member-list .member', 'member_click'],                                  // 멤버(봇) 누름
+  ['#mobile-menu-btn, #mobile-right-btn, .right-tab-btn, #chat-hash, #reason-modal summary, #r-body button', 'more'],  // 더 펼쳐 보기
+];
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  for (const [sel, name] of _EV_TARGETS) if (t.closest(sel)) { _track(name); break; }
+}, true);
+document.addEventListener('focusin', e => { if (e.target && e.target.id === 'msg-input') _track('chat_attempt'); });
+// 체류 — 화면이 보이는 동안만 센다. 가려질 때(탭·앱 전환, 닫기) 그 구간의 초를 한 번 보낸다.
+let _dwellFrom = document.hidden ? 0 : Date.now();
+function _flushDwell() {
+  if (!_dwellFrom) return;
+  const sec = Math.round((Date.now() - _dwellFrom) / 1000);
+  _dwellFrom = 0;
+  try { if (sec >= 1 && navigator.sendBeacon) navigator.sendBeacon('/api/event?e=dwell&v=' + sec); } catch (_) {}
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) _flushDwell(); else _dwellFrom = Date.now(); });
+window.addEventListener('pagehide', _flushDwell);
 
 // 첫 호출은 무조건 whoami 먼저 (다른 콜들이 fetch 가드를 통과하기 위해)
 loadWhoami().then(() => {
