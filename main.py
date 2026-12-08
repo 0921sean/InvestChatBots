@@ -206,6 +206,7 @@ _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _PUBLIC_MUTATING_ROUTES = {
     ("POST", "/api/admin/login"),    # 비번 검증 자체가 인증
     ("POST", "/api/visit"),          # 방문 비콘
+    ("POST", "/api/event"),          # 행동 이벤트 비콘(#281) — 이벤트명·초 단위 값만 받는다
     ("POST", "/api/user-message"),   # 채팅 공개 — 서버 하드캡 30/일로 보호
     ("POST", "/api/feedback"),
     ("POST", "/api/contact"),
@@ -420,7 +421,7 @@ def root(request: Request, s: str = ""):
 
 
 @app.post("/api/visit")
-def api_visit(request: Request, s: str = ""):
+def api_visit(request: Request, s: str = "", r: str = ""):
     """JS 실방문 비콘 — 페이지가 실제 브라우저에서 로드되어 JS가 실행됐을 때만 호출.
     봇·스캐너·링크 미리보기는 JS를 실행하지 않으므로 집계에서 제외된다. owner는 제외."""
     try:
@@ -438,9 +439,23 @@ def api_visit(request: Request, s: str = ""):
             referer=request.headers.get("referer", ""),
             path="/",
             verified=1,
+            referrer=r,  # 방문자가 떠나온 외부 호스트(#281) — 추정 출처 보조 분류용
         )
     except Exception as e:
         logger.debug(f"visit beacon 실패: {e}")
+    return {"ok": True}
+
+
+@app.post("/api/event")
+def api_event(request: Request, e: str = "", v: int = 0):
+    """행동 이벤트 비콘(#281) — 체류 시간·핵심 클릭. 봇 UA·owner 제외 규칙은 방문 비콘과 같다.
+    응답에는 아무 집계도 싣지 않는다 — 관전 지표는 오너 화면 전용."""
+    try:
+        if not is_owner(request):
+            from db import log_event
+            log_event(request.cookies.get("vsid"), e, v, request.headers.get("user-agent", ""))
+    except Exception as ex:
+        logger.debug(f"event beacon 실패: {ex}")
     return {"ok": True}
 
 

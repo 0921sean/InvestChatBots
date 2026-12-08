@@ -52,6 +52,7 @@ def test_public_mutating_allowlist_is_exactly_the_intended_set():
     assert _PUBLIC_MUTATING_ROUTES == {
         ("POST", "/api/admin/login"),
         ("POST", "/api/visit"),
+        ("POST", "/api/event"),
         ("POST", "/api/user-message"),
         ("POST", "/api/feedback"),
         ("POST", "/api/contact"),

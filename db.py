@@ -986,6 +986,22 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_visit_log_ts ON visit_log(ts);
         CREATE INDEX IF NOT EXISTS idx_visit_log_source ON visit_log(source);
+        -- 관전 계측 v2(#281) — visit_log 스키마는 그대로 두고 옆 테이블에 둔다
+        CREATE TABLE IF NOT EXISTS visit_attr (
+            visit_id INTEGER PRIMARY KEY,   -- visit_log.id
+            inapp TEXT DEFAULT '',          -- 인앱 브라우저 앱 이름 / '' = 일반 브라우저
+            referrer_host TEXT DEFAULT '',  -- 외부 유입 호스트(호스트만 — 전체 주소는 저장하지 않는다)
+            est_source TEXT                 -- 추정 출처(원 source가 direct일 때만 보조 분류)
+        );
+        CREATE TABLE IF NOT EXISTS visit_event (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            visitor_id TEXT,
+            event TEXT,                     -- EVENT_NAMES 중 하나
+            value INTEGER,                  -- dwell = 화면이 보인 시간(초), 그 외 NULL
+            ts DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_visit_event_ts ON visit_event(ts);
+        CREATE INDEX IF NOT EXISTS idx_visit_event_visitor ON visit_event(visitor_id, ts);
         CREATE TABLE IF NOT EXISTS daily_analysis_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             date TEXT NOT NULL,
@@ -1084,6 +1100,7 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_chat_queue_day ON chat_queue(day);
         """)
     _migrate()   # 갓 만든 DB에도 ALTER 컬럼(market·account 등) 반영 — 생성 전 1차는 기존 DB용, 멱등
+    backfill_visit_attr()   # 옛 방문 행의 인앱·추정 출처 채우기(#281) — 없는 행만, 멱등
 
 
 # ── 채팅 질문 큐 (안전장치 1/3: 하드 캡 + FIFO) ──────────────
@@ -1906,10 +1923,116 @@ def _normalize_source(s) -> str:
     return s[:32] or "direct"
 
 
+# ── 관전 계측 v2 (#281): 인앱 판별 · 추정 출처 ─────────────
+# 인앱 브라우저는 쿠키 저장소가 일반 브라우저와 달라 같은 사람이 신규로 잡힌다.
+# 그래서 재방문 코호트를 인앱/일반으로 나눠 봐야 한다. (UA 토큰, 앱 이름) — 먼저 맞는 것이 이긴다.
+_INAPP_UA_TOKENS = (
+    ("instagram", "instagram"), ("kakaotalk", "kakaotalk"),
+    ("fban/", "facebook"), ("fbav/", "facebook"), ("fb_iab", "facebook"),
+    ("naver(inapp", "naver"), ("daumapps", "daum"), (" line/", "line"),
+    ("barcelona", "threads"), ("twitter", "twitter"), ("linkedinapp", "linkedin"),
+)
+# 추정 출처 이름 — 인앱 앱 이름 중 채널명과 다른 것만
+_INAPP_SOURCE = {"kakaotalk": "kakao"}
+# 외부 유입 호스트 → 추정 출처. 호스트가 도메인과 같거나 그 하위 도메인일 때만(부분 문자열 매칭 금지)
+_REF_HOST_SOURCES = (
+    ("instagram.com", "instagram"), ("facebook.com", "facebook"), ("fb.com", "facebook"), ("fb.me", "facebook"),
+    ("kakao.com", "kakao"), ("naver.com", "naver"), ("naver.me", "naver"), ("daum.net", "daum"),
+    ("t.co", "twitter"), ("twitter.com", "twitter"), ("x.com", "twitter"),
+    ("threads.net", "threads"), ("threads.com", "threads"),
+    ("linkedin.com", "linkedin"), ("lnkd.in", "linkedin"),
+    ("youtube.com", "youtube"), ("youtu.be", "youtube"), ("bing.com", "bing"), ("tistory.com", "tistory"),
+)
+_OWN_HOSTS = ("investchatbots.com", "localhost", "127.0.0.1")
+_UTM_ALIASES = {"ig": "instagram", "fb": "facebook"}
+
+
+def _inapp_app(ua: str) -> str:
+    """인앱 브라우저면 앱 이름, 일반 브라우저면 ''."""
+    u = (ua or "").lower()
+    for token, app in _INAPP_UA_TOKENS:
+        if token in u:
+            return app
+    return ""
+
+
+def _host_of(url: str) -> str:
+    """주소(또는 호스트 문자열)에서 호스트만 — 소문자, 포트·'www.' 제거. 못 읽거나 호스트 꼴이 아니면 ''."""
+    import re
+    from urllib.parse import urlparse
+    u = (url or "").strip()[:300]
+    try:
+        host = (urlparse(u if "//" in u else "//" + u).hostname or "").lower()
+    except ValueError:
+        return ""
+    if not re.fullmatch(r"[a-z0-9.-]+", host):   # 공개 쓰기 경로로 들어오는 값 — 호스트 문자만 통과
+        return ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def _host_in(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
+def _estimate_source(source: str, referrer: str = "", landing: str = "", inapp: str = "") -> str:
+    """추정 출처 — 원 source가 direct일 때만 보조 분류한다(원 값은 visit_log에 그대로 둔다).
+    근거 우선순위: 랜딩 주소의 utm_source → 외부 유입 호스트 → 인앱 앱 → 광고 클릭 ID.
+    근거가 하나도 없으면 'direct'. 어디까지나 추정이라 집계에서는 '(추정)'을 붙여 구분한다."""
+    source = _normalize_source(source)
+    if source != "direct":
+        return source
+    from urllib.parse import urlparse, parse_qs
+    try:
+        q = parse_qs(urlparse(landing or "").query)
+    except ValueError:
+        q = {}
+    utm = _normalize_source((q.get("utm_source") or [""])[0])
+    if utm != "direct":
+        return _UTM_ALIASES.get(utm, utm)
+    host = _host_of(referrer)
+    if host and not any(_host_in(host, own) for own in _OWN_HOSTS):
+        for domain, name in _REF_HOST_SOURCES:
+            if _host_in(host, domain):
+                return name
+        if "google" in host.split("."):          # google.com · google.co.kr …
+            return "google"
+        return host[:64]                         # 모르는 곳은 호스트 그대로 보여준다
+    if inapp:
+        return _INAPP_SOURCE.get(inapp, inapp)
+    fbclid = (q.get("fbclid") or [""])[0]
+    if fbclid:                                   # 접두어로 앱을 가른다(비공식 관행 — 그래서 추정)
+        return "instagram" if fbclid.startswith("PA") else "facebook"
+    for param, name in (("igshid", "instagram"), ("gclid", "google"), ("twclid", "twitter"), ("trk", "linkedin")):
+        if param in q:
+            return name
+    return "direct"
+
+
+# 집계용: 원 source가 direct인데 추정 출처가 있으면 '이름(추정)', 아니면 원 source 그대로
+_EST_SOURCE_SQL = ("CASE WHEN COALESCE(v.source,'direct')='direct' AND COALESCE(a.est_source,'direct')!='direct' "
+                   "THEN a.est_source || '(추정)' ELSE COALESCE(v.source,'direct') END")
+
+
+def backfill_visit_attr() -> int:
+    """visit_attr가 없는 옛 방문 행을 저장된 UA·랜딩 주소로 채운다. 없는 행만 채워 멱등. 반환: 채운 행 수.
+    옛 행의 UA는 200자로 잘려 있어 앱 토큰이 잘려 나간 방문은 일반으로 남는다(인앱 과소 판별)."""
+    with _conn() as con:
+        rows = con.execute(
+            "SELECT v.id, v.source, v.user_agent, v.referer FROM visit_log v "
+            "LEFT JOIN visit_attr a ON a.visit_id = v.id WHERE a.visit_id IS NULL").fetchall()
+        for vid, src, ua, landing in rows:
+            inapp = _inapp_app(ua)
+            con.execute(
+                "INSERT OR IGNORE INTO visit_attr (visit_id, inapp, referrer_host, est_source) VALUES (?,?,'',?)",
+                (vid, inapp, _estimate_source(src, landing=landing or "", inapp=inapp)))
+        return len(rows)
+
+
 def log_visit(source: str, visitor_id: str | None, user_agent: str = "",
-              referer: str = "", path: str = "/", verified: int = 0) -> bool:
+              referer: str = "", path: str = "/", verified: int = 0, referrer: str = "") -> bool:
     """방문 1건 기록. 동일 (visitor_id, source)가 VISIT_DEDUP_SECONDS 이내면 skip.
     봇/스크립트 UA는 기록하지 않음. verified=1 → JS 비콘으로 검증된 실방문.
+    referer = 비콘의 Referer 헤더(=우리 랜딩 주소), referrer = 방문자가 떠나온 외부 주소(#281).
     반환값: 실제로 새로 기록했으면 True, 중복/봇으로 skip했으면 False."""
     if _is_bot_ua(user_agent):
         return False
@@ -1924,20 +2047,117 @@ def log_visit(source: str, visitor_id: str | None, user_agent: str = "",
             """, (visitor_id, source)).fetchone()
             if row:
                 return False
-        con.execute("""
+        cur = con.execute("""
             INSERT INTO visit_log (source, visitor_id, user_agent, referer, path, verified)
             VALUES (?, ?, ?, ?, ?, ?)
         """, (source or None, visitor_id, user_agent[:200], referer[:300], path[:200], verified))
+        # 보조 속성(#281) — 인앱 여부는 자르기 전 전체 UA로 판별한다(앱 토큰이 UA 끝에 붙는다)
+        inapp = _inapp_app(user_agent)
+        ref_host = _host_of(referrer)
+        if any(_host_in(ref_host, own) for own in _OWN_HOSTS):
+            ref_host = ""
+        con.execute(
+            "INSERT INTO visit_attr (visit_id, inapp, referrer_host, est_source) VALUES (?,?,?,?)",
+            (cur.lastrowid, inapp, ref_host[:100], _estimate_source(source, ref_host, referer, inapp)))
         return True
 
 
 def purge_visits_for(visitor_id: str) -> int:
-    """특정 visitor_id의 방문 기록 전부 삭제 (owner 본인 방문 지표 정리용). 삭제 건수 반환."""
+    """특정 visitor_id의 방문 기록 전부 삭제 (owner 본인 방문 지표 정리용). 삭제 건수 반환.
+    보조 속성·행동 이벤트(#281)도 같이 지운다."""
     if not visitor_id:
         return 0
     with _conn() as con:
+        con.execute("DELETE FROM visit_attr WHERE visit_id IN (SELECT id FROM visit_log WHERE visitor_id=?)",
+                    (visitor_id,))
+        con.execute("DELETE FROM visit_event WHERE visitor_id=?", (visitor_id,))
         cur = con.execute("DELETE FROM visit_log WHERE visitor_id=?", (visitor_id,))
         return cur.rowcount
+
+
+# ── 행동 이벤트 (#281) ─────────────────────────────────────
+# 체류(dwell) + 핵심 클릭 5종. 이벤트명과 숫자 값만 받는다 — 입력 내용·화면 내용은 받지 않는다.
+EVENT_NAMES = ("dwell", "acct_tab", "reason_open", "member_click", "more", "chat_attempt")
+EVENT_LABELS = {"dwell": "체류 측정", "acct_tab": "계좌 탭", "reason_open": "매수이유",
+                "member_click": "멤버", "more": "더보기", "chat_attempt": "채팅 입력"}
+EVENT_DAILY_CAP = 100            # 방문자 1명이 24시간에 남길 수 있는 행 수 — 공개 쓰기 경로라 상한을 둔다
+DWELL_MAX_SECONDS = 6 * 3600     # 한 구간 체류 상한 — 켜 둔 채 방치한 탭이 값을 끌어올리지 않게
+
+
+def log_event(visitor_id: str | None, event: str, value=None, user_agent: str = "") -> bool:
+    """행동 이벤트 1건 기록. 봇 UA 제외 규칙은 log_visit과 같다(오너 제외는 라우트에서).
+    쿠키 없는 요청·허용 목록 밖 이벤트·방문자당 상한 초과는 기록하지 않는다. 기록했으면 True."""
+    if _is_bot_ua(user_agent) or not visitor_id or event not in EVENT_NAMES:
+        return False
+    if event == "dwell":
+        try:
+            value = min(int(value), DWELL_MAX_SECONDS)
+        except (TypeError, ValueError):
+            return False
+        if value < 1:
+            return False
+    else:
+        value = None
+    visitor_id = visitor_id[:64]
+    with _conn() as con:
+        n = con.execute("SELECT COUNT(*) FROM visit_event WHERE visitor_id=? AND ts > datetime('now','-1 day')",
+                        (visitor_id,)).fetchone()[0]
+        if n >= EVENT_DAILY_CAP:
+            return False
+        con.execute("INSERT INTO visit_event (visitor_id, event, value) VALUES (?,?,?)",
+                    (visitor_id, event, value))
+        return True
+
+
+def get_watch_metrics(days: int = 7) -> dict:
+    """주간 '관전 지표'(#281) — 어제까지 꽉 찬 days일의 방문·출처·체류·이벤트 + 성숙 코호트 재방문율.
+    JS 실방문·봇 제외 기준. ⚠️ 방문 통계는 내부 백오피스다 — 오너 전용 응답에만 싣는다."""
+    import statistics
+    nb = f"({_NOT_BOT_SQL}) AND verified=1"
+    win = ("date(ts,'+9 hours') >= date('now','+9 hours','-' || ? || ' day') "
+           "AND date(ts,'+9 hours') < date('now','+9 hours')")
+    with _conn() as con:
+        start, end = con.execute(
+            "SELECT date('now','+9 hours','-' || ? || ' day'), date('now','+9 hours','-1 day')", (days,)).fetchone()
+        uv, new_uv, returning_uv = con.execute(f"""
+            WITH vd AS (
+                SELECT visitor_id, date(ts,'+9 hours') AS d
+                FROM visit_log WHERE {nb}
+                GROUP BY visitor_id, date(ts,'+9 hours')
+            ),
+            firsts AS (SELECT visitor_id, MIN(d) AS fd FROM vd GROUP BY visitor_id)
+            SELECT COUNT(DISTINCT vd.visitor_id),
+                   COUNT(DISTINCT CASE WHEN f.fd >= ? THEN vd.visitor_id END),
+                   COUNT(DISTINCT CASE WHEN vd.d > f.fd THEN vd.visitor_id END)
+            FROM vd JOIN firsts f ON vd.visitor_id = f.visitor_id
+            WHERE vd.d >= ? AND vd.d <= ?
+        """, (start, start, end)).fetchone()
+        sources = con.execute(f"""
+            SELECT {_EST_SOURCE_SQL} AS src, COUNT(DISTINCT v.visitor_id) AS uv
+            FROM visit_log v LEFT JOIN visit_attr a ON a.visit_id = v.id
+            WHERE {nb} AND {win}
+            GROUP BY src ORDER BY uv DESC, src LIMIT 5
+        """, (days,)).fetchall()
+        event_users = dict(con.execute(f"""
+            SELECT event, COUNT(DISTINCT visitor_id) FROM visit_event
+            WHERE {win} GROUP BY event
+        """, (days,)).fetchall())
+        dwell = [r[0] for r in con.execute(f"""
+            SELECT SUM(value) FROM visit_event
+            WHERE event='dwell' AND {win}
+            GROUP BY visitor_id, date(ts,'+9 hours')
+        """, (days,)).fetchall()]
+    stats = get_visit_stats(days=30)
+    return {
+        "start": start, "end": end,
+        "uv": uv or 0, "new_uv": new_uv or 0, "returning_uv": returning_uv or 0,
+        "sources": [tuple(r) for r in sources],
+        "dwell_median": round(statistics.median(dwell)) if dwell else None,   # 방문자·일 단위 합의 중앙값(초)
+        "dwell_n": len(dwell),
+        "event_users": event_users,
+        "retention": stats["retention"],                  # 최근 30일 코호트 중 성숙분
+        "retention_by_app": stats["retention_by_app"],
+    }
 
 
 def get_visit_stats(days: int = 30, verified_only: bool = True) -> dict:
@@ -1959,6 +2179,14 @@ def get_visit_stats(days: int = 30, verified_only: bool = True) -> dict:
             FROM visit_log WHERE {nb} AND {win}
             GROUP BY COALESCE(source,'direct')
             ORDER BY uv DESC
+        """, (days,)).fetchall()
+        # 추정 포함 출처(#281) — 원 source가 direct인 방문만 보조 분류해 '이름(추정)'으로 따로 센다
+        by_est_source = con.execute(f"""
+            SELECT {_EST_SOURCE_SQL} AS source,
+                   COUNT(DISTINCT v.visitor_id) AS uv, COUNT(*) AS pv
+            FROM visit_log v LEFT JOIN visit_attr a ON a.visit_id = v.id
+            WHERE {nb} AND {win}
+            GROUP BY 1 ORDER BY uv DESC, 1
         """, (days,)).fetchall()
         # 날짜별 신규/재방문 + PV (전체기간 첫방문일 기준)
         by_day = con.execute(f"""
@@ -2019,6 +2247,25 @@ def get_visit_stats(days: int = 30, verified_only: bool = True) -> dict:
             GROUP BY f.fd ORDER BY f.fd DESC
         """, (days,)).fetchall()
         cohorts = [dict(r) for r in cohort_rows]
+        # 같은 코호트를 인앱/일반으로 나눈 것(#281) — 방문자의 방문 중 하나라도 인앱이면 인앱
+        split_rows = [dict(r) for r in con.execute(f"""
+            WITH vd AS (
+                SELECT v.visitor_id, date(ts,'+9 hours') AS d,
+                       MAX(COALESCE(a.inapp,'') != '') AS ia
+                FROM visit_log v LEFT JOIN visit_attr a ON a.visit_id = v.id
+                WHERE {nb}
+                GROUP BY v.visitor_id, date(ts,'+9 hours')
+            ),
+            firsts AS (SELECT visitor_id, MIN(d) AS fd, MAX(ia) AS ia FROM vd GROUP BY visitor_id)
+            SELECT f.fd AS cohort, f.ia AS inapp,
+                   COUNT(DISTINCT f.visitor_id) AS cohort_size,
+                   COUNT(DISTINCT CASE WHEN vd.d = date(f.fd,'+1 day') THEN f.visitor_id END) AS d1,
+                   COUNT(DISTINCT CASE WHEN vd.d > f.fd AND vd.d <= date(f.fd,'+7 day') THEN f.visitor_id END) AS d7
+            FROM firsts f
+            JOIN vd ON vd.visitor_id = f.visitor_id
+            WHERE f.fd >= date('now','+9 hours','-' || ? || ' day')
+            GROUP BY f.fd, f.ia
+        """, (days,)).fetchall()]
 
         from datetime import date as _date, timedelta as _td
         def _pd(s):
@@ -2026,15 +2273,21 @@ def get_visit_stats(days: int = 30, verified_only: bool = True) -> dict:
         ty = _pd(kst_today)
         d1_cut = (ty - _td(days=1)).isoformat()   # 이 날짜 이하 코호트만 D1 측정 가능(성숙)
         d7_cut = (ty - _td(days=7)).isoformat()
-        d1_base = sum(c["cohort_size"] for c in cohorts if c["cohort"] <= d1_cut)
-        d1_ret  = sum(c["d1"] for c in cohorts if c["cohort"] <= d1_cut)
-        d7_base = sum(c["cohort_size"] for c in cohorts if c["cohort"] <= d7_cut)
-        d7_ret  = sum(c["d7"] for c in cohorts if c["cohort"] <= d7_cut)
-        retention = {
-            "d1_rate": round(d1_ret / d1_base * 100, 1) if d1_base else None,
-            "d7_rate": round(d7_ret / d7_base * 100, 1) if d7_base else None,
-            "d1_base": d1_base, "d1_ret": d1_ret,
-            "d7_base": d7_base, "d7_ret": d7_ret,
+        def _retention(cohorts):
+            d1_base = sum(c["cohort_size"] for c in cohorts if c["cohort"] <= d1_cut)
+            d1_ret  = sum(c["d1"] for c in cohorts if c["cohort"] <= d1_cut)
+            d7_base = sum(c["cohort_size"] for c in cohorts if c["cohort"] <= d7_cut)
+            d7_ret  = sum(c["d7"] for c in cohorts if c["cohort"] <= d7_cut)
+            return {
+                "d1_rate": round(d1_ret / d1_base * 100, 1) if d1_base else None,
+                "d7_rate": round(d7_ret / d7_base * 100, 1) if d7_base else None,
+                "d1_base": d1_base, "d1_ret": d1_ret,
+                "d7_base": d7_base, "d7_ret": d7_ret,
+            }
+        retention = _retention(cohorts)
+        retention_by_app = {
+            "inapp": _retention([c for c in split_rows if c["inapp"]]),
+            "browser": _retention([c for c in split_rows if not c["inapp"]]),
         }
 
         uv = totals["uv"] or 0
@@ -2049,8 +2302,10 @@ def get_visit_stats(days: int = 30, verified_only: bool = True) -> dict:
                 "returning_rate": round(ruv / uv * 100, 1) if uv else 0.0,
             },
             "retention": retention,
+            "retention_by_app": retention_by_app,
             "cohorts": cohorts,
             "by_source": [dict(r) for r in by_source],
+            "by_est_source": [dict(r) for r in by_est_source],
             "by_day": [dict(r) for r in by_day],
         }
 
