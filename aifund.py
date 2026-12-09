@@ -1614,6 +1614,36 @@ def _distribution_section(today) -> list:
     return out
 
 
+def _watch_block() -> list:
+    """상황판 끝의 '관전 지표' 블록(#281) — 어제까지 7일의 방문·재방문·출처·체류·이벤트. LLM 0·결정적.
+    ⚠️ 방문 통계는 내부 백오피스다. 상황판(오너 전용)에만 싣고 공개 API·관전 피드에는 넣지 않는다."""
+    try:
+        import db
+        m = db.get_watch_metrics(days=7)
+    except Exception as e:                         # 지표 집계가 실패해도 상황판은 나가야 한다
+        return ["", "■ 관전 지표 (오너 전용)", f"집계 실패: {e}"]
+
+    def _rate(r, k):
+        if not r[f"{k}_base"]:
+            return f"{k.upper()} — (표본 없음)"
+        return f"{k.upper()} {r[f'{k}_rate']}% ({r[f'{k}_ret']}/{r[f'{k}_base']})"
+
+    def _ret(r):
+        return f"{_rate(r, 'd1')} · {_rate(r, 'd7')}"
+
+    dm = m["dwell_median"]
+    by_app = m["retention_by_app"]
+    users = [f"{db.EVENT_LABELS[e]} {m['event_users'][e]}" for e in db.EVENT_NAMES if m["event_users"].get(e)]
+    return ["", f"■ 관전 지표 ({m['start'][5:]}~{m['end'][5:]} · 오너 전용)",
+            f"방문자 {m['uv']}명 · 신규 {m['new_uv']} · 재방문 {m['returning_uv']}",
+            f"재방문 코호트(최근 30일 중 성숙분): {_ret(m['retention'])}",
+            f"  인앱 {_ret(by_app['inapp'])}",
+            f"  일반 {_ret(by_app['browser'])}",
+            "출처 상위(추정 포함): " + (" · ".join(f"{s} {n}" for s, n in m["sources"]) or "—"),
+            (f"체류 중앙값 {dm // 60}분 {dm % 60}초 ({m['dwell_n']}건)" if dm is not None else "체류: 측정 없음"),
+            "이벤트별 사용자: " + (" · ".join(users) or "—")]
+
+
 def run_weekly_report():
     """📊 상황판(#228) — 새 체계(룰 청산·Q 돌파·M 결재) 기준 주간 리포트. 결정적 계산·LLM 0.
     목적: 오너가 한눈에 '상황 이해 → 넘기거나 다음 전략'. 한줄 요약 → 계좌 → 봇 활동 → 룰 레이더 → 할 일 → 벤치마크."""
@@ -1738,6 +1768,7 @@ def run_weekly_report():
             L.append(f"결재 대기: {p0['ticker']} ({p0['code']}) @ {p0.get('decision_price')} — /admin")
     else:
         L.append("결재 대기 없음")
+    L += _watch_block()
 
     content = "\n".join(L)
     save_weekly_report(today, content)

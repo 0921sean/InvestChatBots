@@ -368,6 +368,15 @@ async function loadVisits() {
     const src = (d.by_source || []).map(x =>
       `<div class="row"><span class="d">${esc(x.source || '?')}</span>` +
       `<span class="n" style="min-width:auto">UV ${x.uv || 0} · ${x.pv || 0}PV</span></div>`).join('');
+    // 추정 포함 출처·코호트 인앱/일반 분리(#281)
+    const est = (d.by_est_source || []).map(x =>
+      `<div class="row"><span class="d">${esc(x.source || '?')}</span>` +
+      `<span class="n" style="min-width:auto">UV ${x.uv || 0} · ${x.pv || 0}PV</span></div>`).join('');
+    const ra = d.retention_by_app || {};
+    const rate = (r, k) => (r && r[k + '_base']) ? `${r[k + '_rate']}% (${r[k + '_ret']}/${r[k + '_base']})` : '—';
+    const split = ['inapp', 'browser'].map(k =>
+      `<div class="row"><span class="d">${k === 'inapp' ? '인앱' : '일반'}</span>` +
+      `<span class="n" style="min-width:auto">D1 ${rate(ra[k], 'd1')} · D7 ${rate(ra[k], 'd7')}</span></div>`).join('');
     const coh = (d.cohorts || []).slice(0, 7).map(x =>
       `<div class="row"><span class="d">${esc((x.cohort || '').slice(5))}</span>` +
       `<span class="n" style="min-width:auto">신규 ${x.cohort_size || 0} → D1 ${x.d1 || 0} · D7 ${x.d7 || 0}</span></div>`).join('');
@@ -380,7 +389,9 @@ async function loadVisits() {
        </div>
        <div class="ptitle">날짜별 (최근 14일 · 파랑=신규 초록=재방문)</div><div class="rows">${bars}</div>
        ${src ? `<div class="ptitle">유입 출처</div><div class="rows">${src}</div>` : ''}
-       ${coh ? `<div class="ptitle">재방문 코호트 — 관전 후 다시 오나? (전체 D1 ${(d.retention||{}).d1_rate ?? 0}% · D7 ${(d.retention||{}).d7_rate ?? 0}%)</div><div class="rows">${coh}</div>` : ''}`;
+       ${est ? `<div class="ptitle">유입 출처 — 추정 포함 (태그 없이 온 방문을 유입 정보로 보조 분류)</div><div class="rows">${est}</div>` : ''}
+       ${coh ? `<div class="ptitle">재방문 코호트 — 관전 후 다시 오나? (전체 D1 ${(d.retention||{}).d1_rate ?? 0}% · D7 ${(d.retention||{}).d7_rate ?? 0}%)</div><div class="rows">${coh}</div>` : ''}
+       <div class="ptitle">재방문 코호트 — 인앱 / 일반 브라우저 (성숙 코호트 기준)</div><div class="rows">${split}</div>`;
   } catch (e) { el.innerHTML = `<div class="empty">불러오지 못함: ${esc(e.message)}</div>`; }
 }
 
