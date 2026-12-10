@@ -387,6 +387,7 @@ def test_run_largecap_execute_q_entry(monkeypatch):
     monkeypatch.setattr(db, "ensure_desk_accounts", lambda: None)
     monkeypatch.setattr(aifund, "_spy_uptrend", lambda: True)
     monkeypatch.setattr(aifund, "_q_explain", lambda *a, **k: "Q 설명")
+    monkeypatch.setattr(aifund, "_q_say", lambda *a, **k: "Q 멘트")        # 타이밍 멘트는 LLM 한 줄 — 실제 호출 금지(#286)
     monkeypatch.setattr(db, "get_watchlist", lambda status="watching": [{"code": "AAPL", "name": "애플"}])
     monkeypatch.setattr(db, "get_open_positions", lambda *a, **k: [])
     monkeypatch.setattr(backtest, "_fetch", lambda codes, period="2y": {"AAPL": {"close": [1, 2, 3]}})
@@ -1092,13 +1093,13 @@ def test_run_workday_runs_morning_block_and_clocks_out(monkeypatch):
     monkeypatch.setattr(aifund, "_workday_date", None)
     monkeypatch.setattr(aifund, "WORKDAY_END_HOUR", 0)           # 루프 즉시 종료(퇴근)
     for fn in ("run_macro_briefing", "run_bottleneck_curation", "run_largecap_cycle",
-               "run_q_index_desk", "run_risk_review"):
+               "run_j_index_review", "run_q_index_desk", "run_risk_review"):
         monkeypatch.setattr(aifund, fn, (lambda n: lambda *a, **k: calls.append(n))(fn))
     said = []
     monkeypatch.setattr(aifund, "_narrate", lambda b, c, model="rule": said.append(c))
     r = aifund.run_workday()
     assert calls == ["run_macro_briefing", "run_bottleneck_curation", "run_largecap_cycle",
-                     "run_q_index_desk", "run_risk_review"]      # 아침 블록 순서
+                     "run_j_index_review", "run_q_index_desk", "run_risk_review"]   # 아침 블록 순서
     assert r["rounds"] == 0 and any("퇴근" in c for c in said)
     monkeypatch.setattr(aifund, "WORKDAY_ENABLED", False)
     assert aifund.run_workday()["skipped"] == "disabled"
@@ -1195,7 +1196,7 @@ def test_workday_yields_to_user_instead_of_rounds(monkeypatch):
     monkeypatch.setattr(aifund, "WORKDAY_END_HOUR", 24)               # 루프 진입(실행 시각 무관 — 항상 hour<24)
     monkeypatch.setattr(aifund, "_narrate", lambda *a, **k: None)
     for fn in ("run_macro_briefing", "run_bottleneck_curation", "run_largecap_cycle",
-               "run_q_index_desk", "run_risk_review"):
+               "run_j_index_review", "run_q_index_desk", "run_risk_review"):
         monkeypatch.setattr(aifund, fn, lambda *a, **k: None)
     import agents
     monkeypatch.setattr(agents, "is_claude_token_exhausted", lambda: False)
