@@ -3,7 +3,7 @@
 
 두 전략을 순수 규칙으로 정의. 진입은 독립 병렬(§2.1: 하나라도 신호 → 매수),
 청산은 포지션에 연(緣)한 전략의 규칙으로만(§2.2: "하나라도 매도" 금지 — 모멘텀 vs
-역추세 사보타주 방지). -20% 하드스톱은 전략 무관 무조건 청산 백스톱.
+역추세 사보타주 방지). 하드스톱은 전략 무관 무조건 청산 백스톱.
 
   · 차트천재  = MACD+RSI 모멘텀(추세추종)          strategy='momentum'
   · 역추세봇  = 평균회귀 20·2 평균회귀(과매도 반등)   strategy='meanrev'   (구 '빅픽처' 개명)
@@ -200,9 +200,9 @@ def meanrev_exit_reason(closes: list[float]):
 def momentum_manage(closes, price, entry, stop, half_exited, pnl_pct):
     """§2.3 모멘텀 v2 관리 → (action, 사유). action ∈ 'hold'|'half'|'full'.
     손절=전량 / 목표(1:2) 도달=절반익절 / 추세이탈(DC·RSI50)=전량 / 절반후 본전=잔량 전량.
-    백테스트 검증본과 동일 규칙. -20% 하드스톱은 전량 최우선."""
+    백테스트 검증본과 동일 규칙. 하드스톱은 전량 최우선."""
     if pnl_pct is not None and pnl_pct <= HARD_STOP_PCT:
-        return "full", f"-20% 하드스톱 ({pnl_pct:.1f}%)"
+        return "full", f"{HARD_STOP_PCT:.0f}% 하드스톱 ({pnl_pct:.1f}%)"
     if stop is not None and price is not None and price <= stop:
         return "full", "손절(최근 저점)"
     if (not half_exited and stop is not None and entry is not None and price is not None
@@ -220,7 +220,7 @@ def should_exit(strategy: str, closes: list[float], pnl_pct: float,
     """(청산여부, 사유). 전량 청산 v1(부분매도 없음). 하드스톱은 전략 무관 최우선.
     모멘텀은 진입 시 저장한 손절가(stop)·현재가(price)·진입가(entry)로 손절/목표를 판정."""
     if pnl_pct is not None and pnl_pct <= HARD_STOP_PCT:
-        return True, f"-20% 하드스톱 ({pnl_pct:.1f}%)"
+        return True, f"{HARD_STOP_PCT:.0f}% 하드스톱 ({pnl_pct:.1f}%)"
     if len(closes) < _MIN_BARS:
         return False, ""
     if strategy == MOMENTUM:

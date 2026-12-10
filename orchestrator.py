@@ -1293,7 +1293,7 @@ def _advance_stock(round_id: int, sector: dict):
 
         def _post_cycle_checks(m=finished_market):
             try:
-                evaluate_positions(market=m)  # -20% 도달 종목 자동 손절 (해당 시장만)
+                evaluate_positions(market=m)  # 손절선 도달 종목 자동 손절 (해당 시장만)
             except Exception as e:
                 logger.exception(f"손절 체크 실패: {e}")
             try:
@@ -2330,7 +2330,18 @@ def handle_user_message(user_text: str):
 
 
 # ── 포지션 평가 (외부 호출 가능) ──────────────────────────
-STOP_LOSS_PCT = -0.20  # -20% 자동 손절
+try:                                   # 자동 손절선(비율, 음수) — 수치는 비공개(strategy_private, #285)
+    from strategy_private import V1_STOP_LOSS_PCT as STOP_LOSS_PCT
+except ImportError:
+    STOP_LOSS_PCT = None               # 없으면 자동 손절 미발동(예시값으로 팔지 않는다)
+
+
+def _stop_label(paren: bool = False) -> str:
+    """손절선 표시 문구('-N%', paren이면 '(-N%)'). 선이 없으면 빈 문자열 — 문구가 수치 없이 읽히게."""
+    if STOP_LOSS_PCT is None:
+        return ""
+    lb = f"{STOP_LOSS_PCT*100:.0f}%"
+    return f"({lb})" if paren else lb
 
 
 def _run_stoploss_feedback(symbol: str):
@@ -2341,7 +2352,7 @@ def _run_stoploss_feedback(symbol: str):
         market_summary, _ = _get_or_refresh_market_summary()
         feedback_round_id = create_round(f"손절 피드백 — {symbol}")
         save_message(feedback_round_id, "System", None,
-                     f"📋 {symbol} 손절(-20%) 후 피드백 라운드\n"
+                     f"📋 {symbol} 손절{_stop_label(paren=True)} 후 피드백 라운드\n"
                      f"매수 당시 어떤 판단이 틀렸는지, 앞으로 같은 실수를 피하려면 어떻게 해야 하는지 짧게 의견을 주세요.")
 
         for agent_name in get_speak_order():
@@ -2353,7 +2364,7 @@ def _run_stoploss_feedback(symbol: str):
             prompt = (f"[{symbol} 손절 피드백]\n\n"
                       f"시황: {market_summary[:200]}\n\n"
                       f"[다른 봇 의견]\n{history_text or '(첫 번째 발언)'}\n\n"
-                      f"{agent_name}, {symbol}이 -20% 손절됐습니다. "
+                      f"{agent_name}, {symbol}이 {(_stop_label() + ' 손절').strip()}됐습니다. "
                       f"본인 관점에서 매수 당시 무엇을 놓쳤는지, 앞으로 어떤 기준을 추가해야 하는지 1-2문장으로 솔직하게 말해주세요. 반드시 한국어.")
             try:
                 resp = call_agent(agent_name, system, prompt)
@@ -2372,7 +2383,7 @@ def _run_stoploss_feedback(symbol: str):
         logger.debug(f"손절 피드백 오류 {symbol}: {e}")
 
 def evaluate_positions(market: str = None):
-    """보유 포지션 현재가 재평가 + -20% 손절 자동 실행.
+    """보유 포지션 현재가 재평가 + 손절선 도달 시 자동 손절(선은 비공개 값 — 없으면 평가만).
     market 지정 시 해당 시장(KRX/US) 포지션만 평가."""
     from db import get_open_positions
     from fetchers import fetch_stock_price
@@ -2404,7 +2415,7 @@ def evaluate_positions(market: str = None):
 
             pnl_pct = (current - entry) / entry
 
-            if pnl_pct <= STOP_LOSS_PCT:
+            if STOP_LOSS_PCT is not None and pnl_pct <= STOP_LOSS_PCT:
                 # 손절 실행
                 stop_reason = (f"자동 손절 ({STOP_LOSS_PCT*100:.0f}% 도달)\n"
                                f"진입가 {entry:,.2f} → 현재가 {current:,.2f}\n"
@@ -2422,7 +2433,7 @@ def evaluate_positions(market: str = None):
             logger.debug(f"포지션 평가 오류 {pos.get('symbol')}: {e}")
 
     if not stopped:
-        save_message(round_id, "System", None, f"✅ 손절 라인(-20%) 도달 종목 없음")
+        save_message(round_id, "System", None, f"✅ 손절 라인{_stop_label(paren=True)} 도달 종목 없음")
 
     complete_round(round_id)
 
