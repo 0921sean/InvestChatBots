@@ -553,9 +553,14 @@ def test_source_bottleneck_us_only_and_empty_seed(monkeypatch):
     assert aifund.source_bottleneck("US")["codes"] == []    # 시드 없으면 비활성
 
 
-def _rule_exit_setup(monkeypatch, pos, last_close):
+# 청산 기준 수치는 비공개 모듈에 있다(#285) — 테스트는 실제와 무관한 시험용 선을 주입한다.
+_TEST_EXIT_RULE = {"stop": -10.0, "half_at": 30.0, "floor": 5.0}
+
+
+def _rule_exit_setup(monkeypatch, pos, last_close, rule=_TEST_EXIT_RULE):
     import db, backtest, notifier
     monkeypatch.setattr(aifund, "NEW_DESK_ENABLED", True)
+    monkeypatch.setattr(aifund, "LARGECAP_EXIT_RULE", rule)
     narrated = []
     monkeypatch.setattr(aifund, "_narrate", lambda bot, c, model="rule": narrated.append(c))
     monkeypatch.setattr(db, "ensure_desk_accounts", lambda: None)
@@ -567,32 +572,86 @@ def _rule_exit_setup(monkeypatch, pos, last_close):
     monkeypatch.setattr(_n, "notify", lambda *a, **k: None)
     sells, partials = [], []
     monkeypatch.setattr(db, "sell_shared_position", lambda pid, price, exit_reasoning="": (sells.append((pid, exit_reasoning)), (0, None))[1])
-    monkeypatch.setattr(db, "sell_partial", lambda pid, frac, price, rz="": (partials.append((pid, frac)), (0, None))[1])
+    monkeypatch.setattr(db, "sell_partial", lambda pid, frac, price, rz="": (partials.append((pid, frac, rz)), (0, None))[1])
     return sells, partials, narrated
 
 
 def test_exit_rule_stop_loss(monkeypatch):
-    # −8% 터치 → 전량 손절(#219)
+    # 손절선 터치 → 전량 손절(#219). 사유 문구의 수치는 주입된 룰에서 온다
     pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
-    sells, partials, _ = _rule_exit_setup(monkeypatch, pos, 91.0)
+    sells, partials, narrated = _rule_exit_setup(monkeypatch, pos, 89.0)
     r = aifund.run_largecap_execute()
-    assert r["sold"] == ["애플"] and sells and "손절" in sells[0][1] and not partials
+    assert r["sold"] == ["애플"] and not partials
+    assert sells == [(9, "룰 손절 (−10%)")]
+    assert any("−10% 손절, +30% 절반 익절, 그 뒤엔 +5% 사수" in n for n in narrated)
 
 
 def test_exit_rule_half_take_and_trail(monkeypatch):
-    # +24% → 절반 익절(전량 매도 없음) / 절반 후 +8% 바닥 → 잔량 청산
+    # 익절선 도달 → 절반 익절(전량 매도 없음) / 절반 후 바닥선 → 잔량 청산
     pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
-    sells, partials, _ = _rule_exit_setup(monkeypatch, pos, 125.0)
+    sells, partials, _ = _rule_exit_setup(monkeypatch, pos, 131.0)
     r = aifund.run_largecap_execute()
-    assert partials == [(9, 0.5)] and not sells and r["sold"] == []
+    assert partials == [(9, 0.5, "룰 절반 익절 (+30%)")] and not sells and r["sold"] == []
     pos2 = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 1}
-    sells2, partials2, _ = _rule_exit_setup(monkeypatch, pos2, 107.0)
+    sells2, partials2, _ = _rule_exit_setup(monkeypatch, pos2, 104.0)
     r2 = aifund.run_largecap_execute()
-    assert r2["sold"] == ["애플"] and "트레일" in sells2[0][1] and not partials2
+    assert r2["sold"] == ["애플"] and not partials2
+    assert sells2 == [(9, "룰 트레일 청산 (절반 익절 후 +5% 바닥)")]
+
+
+def test_exit_rule_follows_injected_thresholds(monkeypatch):
+    # 선은 코드가 아니라 주입된 룰이 정한다 — 같은 가격이 룰에 따라 홀드/손절로 갈린다
+    pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
+    sells, partials, _ = _rule_exit_setup(monkeypatch, pos, 95.0)
+    assert aifund.run_largecap_execute()["sold"] == [] and not sells and not partials
+    tight = {"stop": -3.0, "half_at": 50.0, "floor": 1.0}
+    sells2, _, _ = _rule_exit_setup(monkeypatch, pos, 95.0, rule=tight)
+    assert aifund.run_largecap_execute()["sold"] == ["애플"] and sells2 == [(9, "룰 손절 (−3%)")]
+
+
+def test_exit_rule_absent_is_failsafe(monkeypatch, caplog):
+    # 비공개 모듈이 없으면(CI·공개 클론) 룰 청산은 꺼진다 — 어떤 가격에도 매도·부분매도 없음, 수치 내레이션 없음
+    import logging
+    for half, close in ((0, 50.0), (0, 300.0), (1, 50.0)):
+        pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": half}
+        sells, partials, narrated = _rule_exit_setup(monkeypatch, pos, close, rule=None)
+        with caplog.at_level(logging.WARNING, logger="investchat.aifund"):
+            assert aifund.run_largecap_execute()["sold"] == []
+        assert not sells and not partials
+        assert not any("손절" in n or "익절" in n or "%" in n for n in narrated)
+    assert "청산 기준 미설정" in caplog.text                  # 조용히 꺼지지 않는다 — 운영 로그에 남는다
+
+
+def test_pct_label():
+    assert aifund._pct_label(-10.0) == "−10%" and aifund._pct_label(30) == "+30%"
+    assert aifund._pct_label(-7.5) == "−7.5%" and aifund._pct_label(0) == "+0%"
+
+
+def test_breakout_reason_omits_numbers_without_rule(monkeypatch):
+    # Q 돌파 진입 사유: 룰이 있으면 선을 말하고, 없으면 수치 없이 일반 문구로 끝난다
+    import db, backtest
+    pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
+    for rule, expect in ((_TEST_EXIT_RULE, "청산도 룰이 지킵니다(−10% 손절·+30% 절반 익절)."), (None, "청산도 룰이 지킵니다.")):
+        _rule_exit_setup(monkeypatch, pos, 110.0, rule=rule)
+        monkeypatch.setattr(aifund, "_largecap_universe", lambda: ["NEWB"])
+        monkeypatch.setattr(backtest, "_fetch", lambda codes, period="2y": {
+            "AAPL": {"close": [1, 110.0]}, "NEWB": {"close": [1, 2, 3], "dates": ["d1", "d2", "d3"]}})
+        monkeypatch.setattr(aifund, "q_entry_signal", lambda closes, up: "M" if len(closes) == 3 else None)
+        monkeypatch.setattr(aifund, "_desk_can_open", lambda acct, n: True)
+        monkeypatch.setattr(aifund, "stock_name", lambda c: c)
+        monkeypatch.setattr(db, "count_daily_counter", lambda k, d: 0)
+        monkeypatch.setattr(db, "incr_daily_counter", lambda k, d: 1)
+        monkeypatch.setattr(aifund, "log_decision", lambda *a, **k: None)
+        got = {}
+        monkeypatch.setattr(aifund, "_submit_buy_approval", lambda *a, **k: got.update(k) or True)
+        assert aifund.run_largecap_execute()["bought"] == ["NEWB"]
+        assert got["reason"].endswith(expect)
+        if rule is None:
+            assert "%" not in got["reason"]
 
 
 def test_exit_rule_holds_in_range(monkeypatch):
-    # −8 ~ +24 사이(절반 전) / +8 위(절반 후)는 홀드
+    # 손절선~익절선 사이(절반 전) / 바닥선 위(절반 후)는 홀드
     pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
     sells, partials, _ = _rule_exit_setup(monkeypatch, pos, 110.0)
     assert aifund.run_largecap_execute()["sold"] == [] and not sells and not partials
@@ -917,20 +976,58 @@ def test_run_weekly_report_status_board(tmp_path, monkeypatch):
     db.init_db(); db.ensure_desk_accounts()
     pid, _ = db.buy_shared_position("테스트", "TST", 100.0, 5_000_000, "봇 자율 매수 (Q) · 돌파", "US", account="대형주")
     pid2, _ = db.buy_shared_position("테스트2", "TS2", 100.0, 2_500_000, "발굴주 매수 (S)", "US", account="발굴주")
-    db.sell_shared_position(pid2, 90.0, exit_reasoning="룰 손절 (−8%)")
+    db.sell_shared_position(pid2, 90.0, exit_reasoning="룰 손절 (−10%)")
     monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 110.0)
     monkeypatch.setattr(notifier, "notify", lambda *a, **k: None)
     monkeypatch.setattr(aifund, "_today_kst", lambda: "2026-10-10")
+    monkeypatch.setattr(aifund, "LARGECAP_EXIT_RULE", _TEST_EXIT_RULE)   # 수치는 비공개 — 시험용 선 주입(#285)
     r = aifund.run_weekly_report()
     rep = db.get_latest_weekly_report()
     c = rep["content"]
     assert "상황판" in c and "한 줄 요약" in c
     assert "Q 돌파 매수 1건: TST" in c                      # 이번 주 활동 분류
-    assert "청산 룰 레이더" in c and "TST: +10.0%" in c      # 레이더 — 익절선까지 거리
-    assert "익절선(+24%)까지 14.0%p" in c
+    assert "청산 룰 레이더 (대형주 — −10% 손절 / +30% 절반 익절 / 절반 후 +5% 바닥)" in c
+    assert "TST: +10.0% · 익절선(+30%)까지 20.0%p" in c     # 레이더 — 익절선까지 거리
     assert "매도: TS2 -10.0%" in c
     assert "결재 대기 없음" in c
     assert r["buys"] == 2 and r["sells"] == 1
+
+
+def test_weekly_report_radar_lines_follow_rule(tmp_path, monkeypatch):
+    # 레이더의 세 갈래(손절선까지 여유 · 절반 후 바닥까지 여유) — 거리 계산이 주입된 룰을 따른다
+    import db, notifier, fetchers
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "wr2.db"))
+    db.init_db(); db.ensure_desk_accounts()
+    db.buy_shared_position("내림", "DWN", 100.0, 5_000_000, "Q 타이밍 승인", "US", account="대형주")
+    pid, _ = db.buy_shared_position("절반", "HLF", 100.0, 5_000_000, "Q 타이밍 승인", "US", account="대형주")
+    db.sell_partial(pid, 0.5, 140.0, "룰 절반 익절 (+30%)")
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: {"DWN": 96.0, "HLF": 112.0}[c])
+    monkeypatch.setattr(notifier, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(aifund, "LARGECAP_EXIT_RULE", _TEST_EXIT_RULE)
+    aifund.run_weekly_report()
+    c = db.get_latest_weekly_report()["content"]
+    assert "DWN: -4.0% · 손절선(−10%)까지 여유 6.0%p" in c
+    assert "HLF: +12.0% · 절반 익절 완료 — 잔량 바닥(+5%)까지 여유 7.0%p" in c
+
+
+def test_weekly_report_without_private_rule_is_generic(tmp_path, monkeypatch):
+    # 비공개 모듈이 없으면 상황판에 수치가 없다 — 선까지 거리는 생략, 꺼져 있다는 경고만
+    import db, notifier, fetchers, re
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "wr3.db"))
+    db.init_db(); db.ensure_desk_accounts()
+    db.buy_shared_position("테스트", "TST", 100.0, 5_000_000, "Q 타이밍 승인", "US", account="대형주")
+    pid, _ = db.buy_shared_position("절반", "HLF", 100.0, 5_000_000, "Q 타이밍 승인", "US", account="대형주")
+    db.sell_partial(pid, 0.5, 140.0, "룰 절반 익절")
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 110.0)
+    monkeypatch.setattr(notifier, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(aifund, "LARGECAP_EXIT_RULE", None)
+    aifund.run_weekly_report()
+    c = db.get_latest_weekly_report()["content"]
+    radar = c[c.index("■ 청산 룰 레이더"):c.index("■ 사장님 할 일")]
+    assert "청산 기준 미설정" in radar
+    assert "TST: +10.0% · 보유" in radar and "HLF: +10.0% · 절반 익절 완료" in radar
+    assert "까지" not in radar and "손절선" not in radar and "익절선" not in radar
+    assert not re.search(r"[−+-]\d+(\.\d+)?%(?!p)", radar.replace("+10.0%", ""))   # 포지션 손익 외의 퍼센트 수치 없음
 
 
 
@@ -1608,7 +1705,8 @@ def test_discovery_sell_sends_notify(tmp_path, monkeypatch):
 
 
 def test_discovery_disaster_line_forces_rereview(tmp_path, monkeypatch):
-    # #259: 매수가 대비 -20% 이하 → 자동 매도가 아니라 입증 책임 전환 재검토 + 오너 알림(선 아래 머무는 동안 1회)
+    # #259: 재해선 이하 → 자동 매도가 아니라 입증 책임 전환 재검토 + 오너 알림(선 아래 머무는 동안 1회)
+    # 선의 값은 비공개 모듈에 있다(#285) — 여기서는 시험용 선(−30%)을 주입한다
     import db, notifier, fetchers
     monkeypatch.setenv("DB_PATH", str(tmp_path / "dl.db"))
     db.init_db(); db.ensure_desk_accounts()
@@ -1616,6 +1714,7 @@ def test_discovery_disaster_line_forces_rereview(tmp_path, monkeypatch):
     monkeypatch.setattr(aifund, "NEW_DESK_ENABLED", True)
     monkeypatch.setattr(aifund, "HOLDINGS_WATCH_MODE", False)
     monkeypatch.setattr(aifund, "_disaster_alerted", set())
+    monkeypatch.setattr(aifund, "DISCOVERY_DISASTER_PCT", -30.0)
     narrated = []
     monkeypatch.setattr(aifund, "_narrate", lambda bot, c, model="rule": narrated.append(c))
     monkeypatch.setattr(aifund, "build_research_brief", lambda *a, **k: ("재무패킷", ""))
@@ -1627,14 +1726,15 @@ def test_discovery_disaster_line_forces_rereview(tmp_path, monkeypatch):
     monkeypatch.setattr(aifund, "analyze_stock", fake_analyze)
     sent = []
     monkeypatch.setattr(notifier, "notify", lambda title, body, **k: sent.append((title, body)))
-    # 선 위(-19%) → 평소 점검, 재해선 프레임·알림 없음
-    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 8.1)
+    # 선 바로 위 → 평소 점검, 재해선 프레임·알림 없음
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 7.1)
     assert aifund.run_discovery_review("US")["sells"] == []
     assert seen["brief"] is None and sent == []
-    # 선 도달(-20%) → 입증 책임 전환 프레임, 보유 유지 + 알림 1회
-    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 8.0)
+    # 선에 딱 닿음(부동소수점 오차 경계 포함) → 입증 책임 전환 프레임, 보유 유지 + 알림 1회
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 7.0)
     assert aifund.run_discovery_review("US")["sells"] == []
     assert "재해선 재검토" in seen["brief"] and "입증 책임" in seen["brief"]
+    assert "재해선 -30%" in seen["brief"]                             # 프롬프트의 선 표기는 주입값에서
     assert "가격 등락 자체는 사유가 아니다" not in seen["brief"]
     assert len(sent) == 1 and "재해선" in sent[0][0] and "보유 유지" in sent[0][1]
     assert any("재해선 재검토" in n for n in narrated)
@@ -1646,6 +1746,28 @@ def test_discovery_disaster_line_forces_rereview(tmp_path, monkeypatch):
     assert aifund.run_discovery_review("US")["sells"] == ["TESTCO"]
     assert db.get_open_positions(account="발굴주") == []
     assert "🔴 매도" in sent[-1][0] and "재해선" in sent[-1][1]
+
+
+def test_discovery_disaster_line_absent_is_failsafe(tmp_path, monkeypatch):
+    # 비공개 모듈이 없으면 재해선은 없다 — 아무리 빠져도 재검토 프레임·알림이 발동하지 않고 평소 점검만 돈다
+    import db, notifier, fetchers
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "dl2.db"))
+    db.init_db(); db.ensure_desk_accounts()
+    db.buy_shared_position("TESTCO", "TESTCO", 10.0, 2_000_000, "발굴주 매수 (S)", "US", account="발굴주")
+    monkeypatch.setattr(aifund, "NEW_DESK_ENABLED", True)
+    monkeypatch.setattr(aifund, "HOLDINGS_WATCH_MODE", False)
+    monkeypatch.setattr(aifund, "_disaster_alerted", set())
+    monkeypatch.setattr(aifund, "DISCOVERY_DISASTER_PCT", None)
+    monkeypatch.setattr(aifund, "_narrate", lambda *a, **k: None)
+    seen = {}
+    monkeypatch.setattr(aifund, "analyze_stock",
+                        lambda code, name, tk, bot, market="US", brief=None: (seen.update(brief=brief), ("관망", "[결정] 관망 | 유지"))[1])
+    sent = []
+    monkeypatch.setattr(notifier, "notify", lambda title, body, **k: sent.append(title))
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 1.0)   # −90%
+    assert aifund.run_discovery_review("US")["sells"] == []
+    assert seen["brief"] is None and sent == [] and aifund._disaster_alerted == set()
+    assert len(db.get_open_positions(account="발굴주")) == 1
 
 
 def test_old_post_never_buys(tmp_path, monkeypatch):

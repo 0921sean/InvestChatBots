@@ -141,6 +141,13 @@ ROUND_TRIP_BPS = 10.0    # 백테스트 왕복 거래비용(bp) 예시 — 실�
 TREND_STOP_PCT = -0.12          # ← 실제 튜닝값과 다름
 TREND_BREAKOUT = 20             # ← 실제 튜닝값과 다름
 
+# 청산 기준 수치(#285) — 실제 값은 strategy_private.py(비공개)에만 둔다.
+# ⚠️ 여기에는 값을 두지 않는다: 이 이름들은 예시로 폴백하지 않는다(읽는 쪽이 strategy_private만 본다).
+#    값이 없으면 그 룰은 발동하지 않고 문구는 수치 없이 일반화된다 — 예시 선에서 매도가 나가지 않게.
+#   LARGECAP_EXIT_RULE = {"stop": 손절선 %, "half_at": 절반 익절선 %, "floor": 절반 익절 후 잔량 바닥선 %}   # aifund.py (진입가 대비 %)
+#   DISCOVERY_DISASTER_PCT = 재해선 %(음수)                                                             # aifund.py — 강제 재검토 선
+#   V1_STOP_LOSS_PCT = 자동 손절선(비율, 음수)                                                          # orchestrator.py (은퇴한 v1)
+
 # 공급망 병목 시드 — 실제 종목은 strategy_private.py(비공개). 공개/폴백은 빈 값.
 US_BOTTLENECK_SEED = []
 

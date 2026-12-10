@@ -58,7 +58,7 @@ def test_momentum_manage_stop_full():
     assert a == "full" and "손절" in r
 
 def test_momentum_manage_hardstop_priority():
-    a, r = ts.momentum_manage([100.0] * 40, 80, 100, 95, True, -20.0)
+    a, r = ts.momentum_manage([100.0] * 40, 50, 100, 95, True, ts.HARD_STOP_PCT)
     assert a == "full" and "하드스톱" in r
 
 def test_momentum_manage_trend_exit(monkeypatch):
@@ -150,22 +150,23 @@ def test_meanrev_position_not_closed_by_momentum_rule(monkeypatch):
     assert exit_now is False                          # 역추세 포지션은 모멘텀 규칙 무시
 
 
-# ── -20% 하드스톱 백스톱 (전략 무관, 최우선) ──────────────────
+# ── 하드스톱 백스톱 (전략 무관, 최우선) ──────────────────
 def test_hard_stop_triggers_regardless_of_strategy():
     flat = [100.0] * 40
     for strat in (ts.MOMENTUM, ts.MEANREV, "legacy_unknown"):
-        exit_now, reason = ts.should_exit(strat, flat, pnl_pct=-20.0)
+        exit_now, reason = ts.should_exit(strat, flat, pnl_pct=ts.HARD_STOP_PCT)   # 선의 값은 비공개 — 로드된 값 기준
         assert exit_now is True and "하드스톱" in reason
+        assert reason.startswith(f"{ts.HARD_STOP_PCT:.0f}% ")                      # 사유의 수치도 코드가 아니라 로드된 값에서
 
 def test_hard_stop_not_triggered_above_threshold():
-    exit_now, _ = ts.should_exit(ts.MOMENTUM, [100.0] * 40, pnl_pct=-19.9)
+    exit_now, _ = ts.should_exit(ts.MOMENTUM, [100.0] * 40, pnl_pct=ts.HARD_STOP_PCT + 0.1)
     assert exit_now is False
 
 def test_legacy_position_only_hard_stop():
     # 태그 없는 포지션은 어떤 지표 청산도 아니고 하드스톱만
     s = _revert_series()
     assert ts.should_exit("", s, pnl_pct=-5.0) == (False, "")
-    assert ts.should_exit("", s, pnl_pct=-20.0)[0] is True
+    assert ts.should_exit("", s, pnl_pct=ts.HARD_STOP_PCT)[0] is True
 
 
 # ── 사이징 / 상한 (§4) ───────────────────────────────────────
