@@ -60,3 +60,4 @@ jobs:
           tests/test_dossier.py
           tests/test_blog_recall.py
           tests/test_watch_metrics.py
+          tests/test_conftest_guard.py
