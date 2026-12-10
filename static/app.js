@@ -1319,7 +1319,7 @@ function openSchedule() {
     },
     {
       key: 'holdings', title: '보유 점검', time: '각 메인 완료 직후',
-      desc: '−20% 손절 + 위원회 청산 점검 (해당 시장)',
+      desc: '손절 체크 + 위원회 청산 점검 (해당 시장)',
       next: null,
     },
     {
