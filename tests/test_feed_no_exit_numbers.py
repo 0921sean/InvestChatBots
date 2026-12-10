@@ -149,3 +149,94 @@ def test_disaster_review_never_states_the_line(tmp_path, monkeypatch):
         reason = con.execute("SELECT exit_reasoning FROM virtual_positions WHERE code='TESTCO'").fetchone()[0]
     assert "재해선 재검토" in reason and not re.search(r"\d|%", reason)
     assert _leaks(feed + prompts) == []
+
+
+# ── 은퇴 경로(v1 committee·트레이딩 데스크·지수 계좌) ───────────────────
+# 스케줄에서는 빠졌지만 코드는 남아 있고 오너가 수동으로 돌릴 수 있다 — 돌면 같은 공개 피드·사유로 나간다.
+def _v1_setup(tmp_path, monkeypatch):
+    import db
+    import orchestrator
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "v1.db"))
+    monkeypatch.delenv("ROOT_IS_FUND", raising=False)
+    db.init_db()
+    monkeypatch.setattr(orchestrator, "STOP_LOSS_PCT", V1_STOP)
+    monkeypatch.setattr(orchestrator, "notify", lambda *a, **k: None)
+    return db, orchestrator
+
+
+def test_v1_stop_check_never_states_the_line(tmp_path, monkeypatch):
+    import sqlite3
+    import fetchers
+    db, orchestrator = _v1_setup(tmp_path, monkeypatch)
+    db.buy_shared_position("테스트", "TST", 100.0, 1_000_000, "테스트 매수", "US")
+    fb = []
+    monkeypatch.setattr(orchestrator, "_run_stoploss_feedback", lambda symbol: fb.append(symbol))
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda code: 90.0)      # 선 위 → "도달 종목 없음"
+    orchestrator.evaluate_positions(market="US")
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda code: 60.0)      # 선 아래 → 자동 손절
+    orchestrator.evaluate_positions(market="US")
+    assert fb == ["테스트"]
+    feed = [m["content"] for m in db.get_messages_since(0)]
+    assert any(t.endswith("손절 라인 도달 종목 없음") for t in feed)
+    with sqlite3.connect(str(tmp_path / "v1.db")) as con:
+        reason = con.execute("SELECT exit_reasoning FROM virtual_positions WHERE code='TST'").fetchone()[0]
+    assert reason.startswith("자동 손절 (손절 기준 도달)")
+    assert _leaks(feed + [reason]) == []
+
+
+def test_v1_stop_feedback_round_never_states_the_line(tmp_path, monkeypatch):
+    db, orchestrator = _v1_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(orchestrator, "is_claude_token_exhausted", lambda: False)
+    monkeypatch.setattr(orchestrator, "_get_or_refresh_market_summary", lambda: ("시황", None))
+    monkeypatch.setattr(orchestrator, "get_speak_order", lambda *a: ["드가자"])
+    monkeypatch.setattr(orchestrator, "_build_system", lambda name: "sys")
+    prompts = []
+    monkeypatch.setattr(orchestrator, "call_agent",
+                        lambda name, system, prompt, **k: (prompts.append(prompt), "기준을 더 엄격히 보겠습니다")[1])
+    orchestrator._run_stoploss_feedback("테스트")
+    feed = [m["content"] for m in db.get_messages_since(0)]
+    assert prompts and "테스트이 손절됐습니다" in prompts[0]                 # 봇의 답도 피드로 나간다 — 선 값을 주지 않는다
+    assert any(t.startswith("📋 테스트 손절 후 피드백 라운드") for t in feed)
+    assert _leaks(feed + prompts) == []
+
+
+def test_trading_desk_exit_reasons_carry_no_thresholds():
+    # 규칙엔진 청산 사유는 "봇: 사유"로 매도 사유·피드에 그대로 나간다 — 하드스톱 선·목표 배수·지표 이름 없이
+    import trading_strategies as ts
+    flat, deep = [100.0] * 40, ts.HARD_STOP_PCT - 5
+    reasons = [ts.momentum_manage(flat, 50, 100, 95, False, deep)[1],                       # 하드스톱(모멘텀)
+               ts.should_exit("legacy", flat, deep)[1],                                     # 하드스톱(공통)
+               ts.momentum_manage(flat, 500, 100, 95, False, 5.0)[1],                       # 목표 도달 → 절반 익절
+               ts.should_exit(ts.MOMENTUM, flat, 5.0, price=500, stop=95, entry=100)[1]]    # 목표 도달 → 익절
+    assert all(reasons)
+    for r in reasons:
+        assert not re.search(r"\d|%", r), r
+
+
+def test_trading_desk_trend_exit_reason_names_no_indicator(monkeypatch):
+    import trading_strategies as ts
+    monkeypatch.setattr(ts, "macd_series", lambda c: ([1.0, -0.5], [0.0, 0.0]))            # 마지막 봉 데드크로스
+    flat = [100.0] * 40
+    for reason in (ts.should_exit(ts.MOMENTUM, flat, pnl_pct=1.0)[1],
+                   ts.momentum_manage(flat, 100, 100, None, False, 1.0)[1]):
+        assert reason == "추세 이탈"
+
+
+def test_index_account_exit_reason_names_no_line(monkeypatch):
+    # 지수 계좌 청산 사유(공개 계좌 패널) — 어느 선이 기준인지는 적지 않는다
+    import backtest
+    import db
+    held = [{"id": 3, "code": "QQQ", "symbol": "QQQ"}]
+    reasons = []
+    monkeypatch.setattr(aifund, "NEW_DESK_ENABLED", True)
+    monkeypatch.setattr(aifund, "Q_INDEX_ENABLED", True)
+    monkeypatch.setattr(aifund, "_narrate", lambda *a, **k: None)
+    monkeypatch.setattr(db, "ensure_desk_accounts", lambda: None)
+    monkeypatch.setattr(db, "get_open_positions", lambda *a, **k: held)
+    monkeypatch.setattr(backtest, "_fetch", lambda codes, period="2y": {c: {"close": [100.0] * 200} for c in codes})
+    monkeypatch.setattr(aifund, "q_index_exit", lambda closes, side: side == "long")
+    monkeypatch.setattr(aifund, "q_index_signal", lambda closes: None)
+    monkeypatch.setattr(db, "sell_shared_position",
+                        lambda pid, price, exit_reasoning="": (reasons.append(exit_reasoning), (0, None))[1])
+    assert aifund.run_q_index_desk()["sold"] == ["QQQ"]
+    assert reasons == ["Q지수 long 청산(추세 반전)"]

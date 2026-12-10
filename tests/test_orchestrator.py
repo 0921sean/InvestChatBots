@@ -47,14 +47,14 @@ def test_v1_stop_loss_follows_injected_line(monkeypatch):
     fb = _stop_setup(monkeypatch, -0.30, 71.0)                 # 선 위 → 보유
     orchestrator.evaluate_positions(market="US")
     assert len(db.get_open_positions(market="US")) == 1 and fb == []
-    assert any("손절 라인(-30%) 도달 종목 없음" in m["content"] for m in get_messages_since(0))
+    assert any(m["content"].endswith("손절 라인 도달 종목 없음") for m in get_messages_since(0))   # 공개 피드에 선 값 없음(#289)
     monkeypatch.setattr("fetchers.fetch_stock_price", lambda code: 70.0)   # 선 도달 → 손절
     orchestrator.evaluate_positions(market="US")
     assert db.get_open_positions(market="US") == [] and fb == ["테스트"]
     import sqlite3
     with sqlite3.connect(TEST_DB) as con:
         reason = con.execute("SELECT exit_reasoning FROM virtual_positions WHERE code='TST'").fetchone()[0]
-    assert reason.startswith("자동 손절 (-30% 도달)")
+    assert reason.startswith("자동 손절 (손절 기준 도달)")
 
 
 def test_v1_stop_loss_absent_is_failsafe(monkeypatch):
@@ -65,4 +65,3 @@ def test_v1_stop_loss_absent_is_failsafe(monkeypatch):
     assert len(db.get_open_positions(market="US")) == 1 and fb == []
     msgs = [m["content"] for m in get_messages_since(0)]
     assert any(m.endswith("손절 라인 도달 종목 없음") for m in msgs)
-    assert orchestrator._stop_label() == ""

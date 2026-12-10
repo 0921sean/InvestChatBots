@@ -202,14 +202,14 @@ def momentum_manage(closes, price, entry, stop, half_exited, pnl_pct):
     손절=전량 / 목표(1:2) 도달=절반익절 / 추세이탈(DC·RSI50)=전량 / 절반후 본전=잔량 전량.
     백테스트 검증본과 동일 규칙. 하드스톱은 전량 최우선."""
     if pnl_pct is not None and pnl_pct <= HARD_STOP_PCT:
-        return "full", f"{HARD_STOP_PCT:.0f}% 하드스톱 ({pnl_pct:.1f}%)"
+        return "full", "하드스톱"
     if stop is not None and price is not None and price <= stop:
         return "full", "손절(최근 저점)"
     if (not half_exited and stop is not None and entry is not None and price is not None
             and price >= momentum_target(entry, stop)):
-        return "half", "목표 1:2 절반 익절"
+        return "half", "목표 도달 절반 익절"
     if len(closes) >= _MIN_BARS and momentum_exit(closes):
-        return "full", "추세 이탈(DC·RSI50)"
+        return "full", "추세 이탈"
     if half_exited and entry is not None and price is not None and price <= entry:
         return "full", "본전 회귀(잔량 청산)"
     return "hold", ""
@@ -220,7 +220,7 @@ def should_exit(strategy: str, closes: list[float], pnl_pct: float,
     """(청산여부, 사유). 전량 청산 v1(부분매도 없음). 하드스톱은 전략 무관 최우선.
     모멘텀은 진입 시 저장한 손절가(stop)·현재가(price)·진입가(entry)로 손절/목표를 판정."""
     if pnl_pct is not None and pnl_pct <= HARD_STOP_PCT:
-        return True, f"{HARD_STOP_PCT:.0f}% 하드스톱 ({pnl_pct:.1f}%)"
+        return True, "하드스톱"
     if len(closes) < _MIN_BARS:
         return False, ""
     if strategy == MOMENTUM:
@@ -228,9 +228,9 @@ def should_exit(strategy: str, closes: list[float], pnl_pct: float,
             return True, "손절(최근 저점)"
         if stop is not None and entry is not None and price is not None \
                 and price >= momentum_target(entry, stop):
-            return True, "목표 1:2 익절"
+            return True, "목표 도달 익절"
         if momentum_exit(closes):
-            return True, "추세 이탈(DC·RSI50)"
+            return True, "추세 이탈"
         return False, ""
     if strategy == MEANREV:
         r = meanrev_exit_reason(closes)

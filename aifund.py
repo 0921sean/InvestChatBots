@@ -1166,7 +1166,7 @@ def run_q_index_desk():
             if p and q_index_exit(closes, side):
                 px_o = data.get(code)
                 px = (px_o["close"][-1] if px_o and px_o.get("close") else None)
-                if px and not sell_shared_position(p["id"], px, exit_reasoning=f"Q지수 {side} 청산(50MA 반전)")[1]:
+                if px and not sell_shared_position(p["id"], px, exit_reasoning=f"Q지수 {side} 청산(추세 반전)")[1]:
                     sold.append(code)
                     held_by_code.pop(code, None)
                     notes.append(f"{code} 청산(추세 반전)")
