@@ -61,3 +61,4 @@ jobs:
           tests/test_blog_recall.py
           tests/test_watch_metrics.py
           tests/test_conftest_guard.py
+          tests/test_feed_no_exit_numbers.py

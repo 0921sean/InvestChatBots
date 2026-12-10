@@ -578,13 +578,13 @@ def _rule_exit_setup(monkeypatch, pos, last_close, rule=_TEST_EXIT_RULE):
 
 
 def test_exit_rule_stop_loss(monkeypatch):
-    # 손절선 터치 → 전량 손절(#219). 사유 문구의 수치는 주입된 룰에서 온다
+    # 손절선 터치 → 전량 손절(#219). 공개되는 사유·내레이션에는 선 값이 없다(#289 — tests/test_feed_no_exit_numbers.py)
     pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
     sells, partials, narrated = _rule_exit_setup(monkeypatch, pos, 89.0)
     r = aifund.run_largecap_execute()
     assert r["sold"] == ["애플"] and not partials
-    assert sells == [(9, "룰 손절 (−10%)")]
-    assert any("−10% 손절, +30% 절반 익절, 그 뒤엔 +5% 사수" in n for n in narrated)
+    assert sells == [(9, "룰 손절")]
+    assert any(n.startswith("보유 점검") for n in narrated)
 
 
 def test_exit_rule_half_take_and_trail(monkeypatch):
@@ -592,12 +592,12 @@ def test_exit_rule_half_take_and_trail(monkeypatch):
     pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
     sells, partials, _ = _rule_exit_setup(monkeypatch, pos, 131.0)
     r = aifund.run_largecap_execute()
-    assert partials == [(9, 0.5, "룰 절반 익절 (+30%)")] and not sells and r["sold"] == []
+    assert partials == [(9, 0.5, "룰 절반 익절")] and not sells and r["sold"] == []
     pos2 = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 1}
     sells2, partials2, _ = _rule_exit_setup(monkeypatch, pos2, 104.0)
     r2 = aifund.run_largecap_execute()
     assert r2["sold"] == ["애플"] and not partials2
-    assert sells2 == [(9, "룰 트레일 청산 (절반 익절 후 +5% 바닥)")]
+    assert sells2 == [(9, "룰 트레일 청산 (절반 익절 후 바닥선)")]
 
 
 def test_exit_rule_follows_injected_thresholds(monkeypatch):
@@ -607,7 +607,7 @@ def test_exit_rule_follows_injected_thresholds(monkeypatch):
     assert aifund.run_largecap_execute()["sold"] == [] and not sells and not partials
     tight = {"stop": -3.0, "half_at": 50.0, "floor": 1.0}
     sells2, _, _ = _rule_exit_setup(monkeypatch, pos, 95.0, rule=tight)
-    assert aifund.run_largecap_execute()["sold"] == ["애플"] and sells2 == [(9, "룰 손절 (−3%)")]
+    assert aifund.run_largecap_execute()["sold"] == ["애플"] and sells2 == [(9, "룰 손절")]
 
 
 def test_exit_rule_absent_is_failsafe(monkeypatch, caplog):
@@ -628,11 +628,11 @@ def test_pct_label():
     assert aifund._pct_label(-7.5) == "−7.5%" and aifund._pct_label(0) == "+0%"
 
 
-def test_breakout_reason_omits_numbers_without_rule(monkeypatch):
-    # Q 돌파 진입 사유: 룰이 있으면 선을 말하고, 없으면 수치 없이 일반 문구로 끝난다
+def test_breakout_reason_omits_numbers_with_or_without_rule(monkeypatch):
+    # Q 돌파 진입 사유: 룰이 있든 없든 청산 선 수치를 붙이지 않는다(공개되는 매수 사유, #289)
     import db, backtest
     pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
-    for rule, expect in ((_TEST_EXIT_RULE, "청산도 룰이 지킵니다(−10% 손절·+30% 절반 익절)."), (None, "청산도 룰이 지킵니다.")):
+    for rule in (_TEST_EXIT_RULE, None):
         _rule_exit_setup(monkeypatch, pos, 110.0, rule=rule)
         monkeypatch.setattr(aifund, "_largecap_universe", lambda: ["NEWB"])
         monkeypatch.setattr(backtest, "_fetch", lambda codes, period="2y": {
@@ -646,9 +646,7 @@ def test_breakout_reason_omits_numbers_without_rule(monkeypatch):
         got = {}
         monkeypatch.setattr(aifund, "_submit_buy_approval", lambda *a, **k: got.update(k) or True)
         assert aifund.run_largecap_execute()["bought"] == ["NEWB"]
-        assert got["reason"].endswith(expect)
-        if rule is None:
-            assert "%" not in got["reason"]
+        assert got["reason"].endswith("청산도 룰이 지킵니다.") and "%" not in got["reason"]
 
 
 def test_exit_rule_holds_in_range(monkeypatch):
@@ -1735,7 +1733,7 @@ def test_discovery_disaster_line_forces_rereview(tmp_path, monkeypatch):
     monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 7.0)
     assert aifund.run_discovery_review("US")["sells"] == []
     assert "재해선 재검토" in seen["brief"] and "입증 책임" in seen["brief"]
-    assert "재해선 -30%" in seen["brief"]                             # 프롬프트의 선 표기는 주입값에서
+    assert "재해선 -30%" not in seen["brief"] and "기준선 아래" in seen["brief"]   # 프롬프트에 선 값을 주지 않는다(#289)
     assert "가격 등락 자체는 사유가 아니다" not in seen["brief"]
     assert len(sent) == 1 and "재해선" in sent[0][0] and "보유 유지" in sent[0][1]
     assert any("재해선 재검토" in n for n in narrated)
