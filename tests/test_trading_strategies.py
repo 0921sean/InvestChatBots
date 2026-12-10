@@ -156,7 +156,7 @@ def test_hard_stop_triggers_regardless_of_strategy():
     for strat in (ts.MOMENTUM, ts.MEANREV, "legacy_unknown"):
         exit_now, reason = ts.should_exit(strat, flat, pnl_pct=ts.HARD_STOP_PCT)   # 선의 값은 비공개 — 로드된 값 기준
         assert exit_now is True and "하드스톱" in reason
-        assert reason.startswith(f"{ts.HARD_STOP_PCT:.0f}% ")                      # 사유의 수치도 코드가 아니라 로드된 값에서
+        assert reason == "하드스톱"                                                # 공개되는 사유에는 선 값이 없다(#289)
 
 def test_hard_stop_not_triggered_above_threshold():
     exit_now, _ = ts.should_exit(ts.MOMENTUM, [100.0] * 40, pnl_pct=ts.HARD_STOP_PCT + 0.1)

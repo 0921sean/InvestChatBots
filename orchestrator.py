@@ -2336,14 +2336,6 @@ except ImportError:
     STOP_LOSS_PCT = None               # 없으면 자동 손절 미발동(예시값으로 팔지 않는다)
 
 
-def _stop_label(paren: bool = False) -> str:
-    """손절선 표시 문구('-N%', paren이면 '(-N%)'). 선이 없으면 빈 문자열 — 문구가 수치 없이 읽히게."""
-    if STOP_LOSS_PCT is None:
-        return ""
-    lb = f"{STOP_LOSS_PCT*100:.0f}%"
-    return f"({lb})" if paren else lb
-
-
 def _run_stoploss_feedback(symbol: str):
     """손절 후 봇들 피드백 라운드 — 왜 틀렸는지, 무엇을 배울 수 있는지."""
     if is_claude_token_exhausted() or _pause_requested:
@@ -2352,7 +2344,7 @@ def _run_stoploss_feedback(symbol: str):
         market_summary, _ = _get_or_refresh_market_summary()
         feedback_round_id = create_round(f"손절 피드백 — {symbol}")
         save_message(feedback_round_id, "System", None,
-                     f"📋 {symbol} 손절{_stop_label(paren=True)} 후 피드백 라운드\n"
+                     f"📋 {symbol} 손절 후 피드백 라운드\n"
                      f"매수 당시 어떤 판단이 틀렸는지, 앞으로 같은 실수를 피하려면 어떻게 해야 하는지 짧게 의견을 주세요.")
 
         for agent_name in get_speak_order():
@@ -2364,7 +2356,7 @@ def _run_stoploss_feedback(symbol: str):
             prompt = (f"[{symbol} 손절 피드백]\n\n"
                       f"시황: {market_summary[:200]}\n\n"
                       f"[다른 봇 의견]\n{history_text or '(첫 번째 발언)'}\n\n"
-                      f"{agent_name}, {symbol}이 {(_stop_label() + ' 손절').strip()}됐습니다. "
+                      f"{agent_name}, {symbol}이 손절됐습니다. "
                       f"본인 관점에서 매수 당시 무엇을 놓쳤는지, 앞으로 어떤 기준을 추가해야 하는지 1-2문장으로 솔직하게 말해주세요. 반드시 한국어.")
             try:
                 resp = call_agent(agent_name, system, prompt)
@@ -2417,7 +2409,7 @@ def evaluate_positions(market: str = None):
 
             if STOP_LOSS_PCT is not None and pnl_pct <= STOP_LOSS_PCT:
                 # 손절 실행
-                stop_reason = (f"자동 손절 ({STOP_LOSS_PCT*100:.0f}% 도달)\n"
+                stop_reason = ("자동 손절 (손절 기준 도달)\n"          # 공개되는 매도 사유 — 선 값은 적지 않는다(#289)
                                f"진입가 {entry:,.2f} → 현재가 {current:,.2f}\n"
                                f"손실률: {pnl_pct*100:.1f}%")
                 pnl, err = sell_shared_position(pos["id"], current, exit_reasoning=stop_reason)
@@ -2433,7 +2425,7 @@ def evaluate_positions(market: str = None):
             logger.debug(f"포지션 평가 오류 {pos.get('symbol')}: {e}")
 
     if not stopped:
-        save_message(round_id, "System", None, f"✅ 손절 라인{_stop_label(paren=True)} 도달 종목 없음")
+        save_message(round_id, "System", None, "✅ 손절 라인 도달 종목 없음")
 
     complete_round(round_id)
 

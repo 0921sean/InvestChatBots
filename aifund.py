@@ -1166,7 +1166,7 @@ def run_q_index_desk():
             if p and q_index_exit(closes, side):
                 px_o = data.get(code)
                 px = (px_o["close"][-1] if px_o and px_o.get("close") else None)
-                if px and not sell_shared_position(p["id"], px, exit_reasoning=f"Q지수 {side} 청산(50MA 반전)")[1]:
+                if px and not sell_shared_position(p["id"], px, exit_reasoning=f"Q지수 {side} 청산(추세 반전)")[1]:
                     sold.append(code)
                     held_by_code.pop(code, None)
                     notes.append(f"{code} 청산(추세 반전)")
@@ -2163,7 +2163,7 @@ def run_discovery_review(market="US"):
                 news_txt = "\n".join("- " + n for n in news) if news else "- (최근 3일 특기할 뉴스 없음)"
                 thesis = (p.get("reasoning") or "")[:300]
                 if disaster:                                     # 입증 책임 전환: 유효 근거를 대야 보유
-                    rule = (f"[재해선 재검토] 현재가가 매수가 대비 {pnl:.1f}%다(재해선 {DISCOVERY_DISASTER_PCT:.0f}%). "
+                    rule = (f"[재해선 재검토] 현재가가 매수가 대비 {pnl:.1f}%다 — 재검토 기준선 아래다. "   # 선 값은 주지 않는다 — 봇의 답이 피드로 나간다(#289)
                             "시장이 아는 것을 놓쳤을 수 있다 — 입증 책임이 뒤집힌다. '왜 이만큼 빠졌는가'와 "
                             "'그럼에도 매수 논지가 유효한 구체 근거(데이터·뉴스)'를 댈 수 있을 때만 관망, "
                             "못 대면 매도. 막연한 기대는 근거가 아니다. 근거를 함께.")
@@ -2179,7 +2179,7 @@ def run_discovery_review(market="US"):
             if HOLDINGS_WATCH_MODE or disaster:                  # 종목당 하루 한 줄 — 점검 결과 내레이션
                 line = _first_sentence(_verdict_reason(rz) or rz) or "특이사항 없음"
                 icon = "⚠️" if v == "매도" else ("🚨" if disaster else "🗞️")
-                label = f"재해선 재검토(매수가 대비 {pnl:.1f}%)" if disaster else "보유 점검"
+                label = "재해선 재검토(매수가 대비 큰 폭 하락)" if disaster else "보유 점검"
                 _narrate(bot, f"{icon} {_tk(code, name)} {label} — {line[:220]}", model="sonnet")
         except Exception as e:
             logger.warning(f"발굴주 재분석 실패 {code}: {e}")
@@ -2196,7 +2196,7 @@ def run_discovery_review(market="US"):
                 except Exception as e:
                     logger.warning(f"재해선 알림 실패 {code}: {e}")
             continue
-        exit_rz = f"{bot} 논지 훼손 청산" + (f" (재해선 {pnl:.1f}% 재검토)" if disaster else "")
+        exit_rz = f"{bot} 논지 훼손 청산" + (" (재해선 재검토)" if disaster else "")
         if price and not sell_shared_position(p["id"], price, exit_reasoning=exit_rz)[1]:
             sold.append(code)
             _disaster_alerted.discard(p["id"])
@@ -2635,9 +2635,7 @@ def run_largecap_execute(market="US"):
             continue                                           # 어제도 발화 = 지난 돌파의 연속 — 추격 금지(#224, 신규 교차만)
         bname = stock_name(bcode) or bcode
         rz_txt = ("차트가 오랜 저항을 뚫고 신고가로 올라섰습니다(정배열 추세 확인). 돌파 직후가 추세의 "
-                  "초입인 경우가 많아 룰대로 진입합니다 — 청산도 룰이 지킵니다"
-                  + (f"({_pct_label(LARGECAP_EXIT_RULE['stop'])} 손절·{_pct_label(LARGECAP_EXIT_RULE['half_at'])} 절반 익절)."
-                     if LARGECAP_EXIT_RULE else "."))
+                  "초입인 경우가 많아 룰대로 진입합니다 — 청산도 룰이 지킵니다.")   # 공개되는 매수 사유 — 청산 선 수치는 붙이지 않는다(#289)
         bar_date = (o.get("dates") or [None])[-1]              # 신호봉 날짜 기준 체결(#224 — 정석)
         ok = _submit_buy_approval("대형주", "대형주", bname, bcode, o["close"][-1],
                                   _desk_amount("대형주"), ["Q"], market,
@@ -2654,8 +2652,8 @@ def run_largecap_execute(market="US"):
         logger.warning("대형주 청산 기준 미설정(strategy_private.LARGECAP_EXIT_RULE) — 보유 %d종목 룰 청산 건너뜀", len(held))
     if held and rule:
         stop, half_at, floor = rule["stop"], rule["half_at"], rule["floor"]
-        s_lb, h_lb, f_lb = _pct_label(stop), _pct_label(half_at), _pct_label(floor)
-        _narrate("Q", f"보유 점검 — 룰은 심플합니다: {s_lb} 손절, {h_lb} 절반 익절, 그 뒤엔 {f_lb} 사수.")
+        s_lb, f_lb = _pct_label(stop), _pct_label(floor)      # 선 값은 오너 알림에만 — 피드·매도 사유(공개)는 정성 표현(#289)
+        _narrate("Q", "보유 점검 — 룰은 심플합니다: 손절 기준 아래면 끊고, 익절 기준에 닿으면 절반 덜고, 그 뒤엔 바닥선을 지킵니다.")
         for p in held:
             code = p.get("code") or p["symbol"]
             o = data.get(code)
@@ -2665,28 +2663,28 @@ def run_largecap_execute(market="US"):
             pnl = (px / p["entry_price"] - 1) * 100
             if not p.get("half_exited"):
                 if pnl <= stop:
-                    if not sell_shared_position(p["id"], px, exit_reasoning=f"룰 손절 ({s_lb})")[1]:
+                    if not sell_shared_position(p["id"], px, exit_reasoning="룰 손절")[1]:
                         sold.append(p["symbol"])
-                        _narrate("Q", f"🔴 {_tk(code)} 손절선 터치({pnl:+.1f}%) — 룰대로 끊습니다. 미련 없이.")
+                        _narrate("Q", f"🔴 {_tk(code)} 손절 기준 하회 — 룰대로 끊습니다. 미련 없이.")
                         _notify_trade("매도", p["symbol"], code, px, None, "대형주",
                                       reason=f"청산 룰 — 진입 대비 {pnl:+.1f}%, 손절선({s_lb}) 터치", market=market)
                 elif pnl >= half_at:
-                    _, perr = sell_partial(p["id"], 0.5, px, f"룰 절반 익절 ({h_lb})")
+                    _, perr = sell_partial(p["id"], 0.5, px, "룰 절반 익절")
                     if not perr:
-                        _narrate("Q", f"🟢 {_tk(code)} {h_lb} 도달({pnl:+.1f}%) — 절반 익절, 나머지는 {f_lb}를 바닥 삼아 달리게 둡니다.")
+                        _narrate("Q", f"🟢 {_tk(code)} 익절 기준 도달 — 절반 익절, 나머지는 바닥선을 지키며 달리게 둡니다.")
                         _notify_trade("매도", p["symbol"] + " (절반)", code, px, None, "대형주",
                                       reason=f"청산 룰 — {pnl:+.1f}% 도달, 절반 익절(잔량은 {f_lb} 바닥 지키기)", market=market)
                 else:
                     _narrate("Q", f"{_tk(code)} {pnl:+.1f}% — 룰 범위 안, 홀드.")
             else:
                 if pnl <= floor:
-                    if not sell_shared_position(p["id"], px, exit_reasoning=f"룰 트레일 청산 (절반 익절 후 {f_lb} 바닥)")[1]:
+                    if not sell_shared_position(p["id"], px, exit_reasoning="룰 트레일 청산 (절반 익절 후 바닥선)")[1]:
                         sold.append(p["symbol"])
-                        _narrate("Q", f"🔴 {_tk(code)} 절반 익절 후 {f_lb} 바닥({pnl:+.1f}%) — 잔량 정리. 이익은 지켰습니다.")
+                        _narrate("Q", f"🔴 {_tk(code)} 절반 익절 후 바닥선 하회 — 잔량 정리. 이익은 지켰습니다.")
                         _notify_trade("매도", p["symbol"] + " (잔량)", code, px, None, "대형주",
                                       reason=f"청산 룰 — 절반 익절 후 {f_lb} 바닥({pnl:+.1f}%), 잔량 청산", market=market)
                 else:
-                    _narrate("Q", f"{_tk(code)} 절반 익절 상태 {pnl:+.1f}% — {f_lb} 위, 잔량 홀드.")
+                    _narrate("Q", f"{_tk(code)} 절반 익절 상태 {pnl:+.1f}% — 바닥선 위, 잔량 홀드.")
     _narrate("Q", "오늘 대형주 타이밍 점검 끝 — 퇴근합니다. 🫡")   # ③ 퇴근
     return {"bought": bought, "sold": sold}
 
