@@ -1,7 +1,7 @@
 """테스트 공통 가드(tests/conftest.py, #286) 자체 검증.
 
-가드가 조용히 망가지면 운영 Mac에서 다시 실제 LLM 호출·플래그 누수가 생긴다.
-여기서 가드의 약속을 고정한다."""
+가드가 조용히 망가지면 운영 Mac에서 다시 실제 LLM 호출·플래그 누수·라이브 DB 쓰기가 생긴다.
+여기서 가드의 세 가지 약속을 고정한다."""
 import os
 import re
 import subprocess
@@ -179,3 +179,10 @@ def test_every_boolean_env_flag_in_source_is_covered():
     assert len(found) >= 15, "스캔이 헛돈다 — 패턴이 소스와 안 맞는다"
     assert sorted(k for k in found if not guard.GATE_FLAG_RE.search(k)) == []
 
+
+# ── (c) 기본 DB는 라이브 DB가 아니다 ──────────────────────────
+def test_default_db_is_not_the_live_db_file():
+    path = os.environ.get("DB_PATH")
+    assert path, "DB_PATH가 없으면 db._conn()이 작업 디렉터리의 라이브 DB 파일을 연다"
+    assert os.path.abspath(path) != os.path.abspath("investchat.db")
+    assert os.path.abspath(path) != os.path.join(_ROOT, "investchat.db")

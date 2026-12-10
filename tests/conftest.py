@@ -9,10 +9,16 @@
 그래서 (a) 목킹 안 된 CLI 실행은 실행하지 않고 그 테스트를 실패시키고,
 (b) 게이트 플래그는 기본값(환경에 없음 = 코드 기본값)으로 고정한다.
 CI에는 CLI도 `.env`도 없으므로 (b)는 아무것도 바꾸지 않고, (a)는 두 환경의 결과를 같게 만든다.
+
+반대 방향도 하나 막는다 — (c) `DB_PATH`가 없으면 기본 DB가 운영 디렉터리의 라이브 DB 파일이 된다.
+DB를 따로 지정하지 않은 테스트가 거기에 쓴다(워크데이 테스트의 하트비트 등 — 워치독이 읽는 값이다).
+`DB_PATH`가 없을 때만 일회용 DB를 물린다. CI처럼 이미 지정돼 있으면 건드리지 않는다.
 """
+import atexit
 import os
 import re
 import subprocess
+import tempfile
 import traceback
 
 import pytest
@@ -48,6 +54,15 @@ def _skip_dotenv() -> None:
 
 _unset_gate_flags()
 _skip_dotenv()
+
+# ── (c) 기본 DB를 일회용으로 ─────────────────────────────────
+# 테스트 모듈이 수집될 때 앱 모듈이 import되며 DB를 읽으므로(예: 사이클 상태), 스키마까지 여기서 만든다.
+if "DB_PATH" not in os.environ:
+    _tmp_db_dir = tempfile.TemporaryDirectory(prefix="icb-pytest-")
+    atexit.register(_tmp_db_dir.cleanup)                                # 프로세스가 끝나면 지운다
+    os.environ["DB_PATH"] = os.path.join(_tmp_db_dir.name, "default.db")
+    import db as _db
+    _db.init_db()
 
 
 # ── (a) 목킹 안 된 claude CLI 실행 차단 ─────────────────────────
