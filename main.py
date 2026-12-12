@@ -30,6 +30,7 @@ from orchestrator import (
 import orchestrator as _orch
 from prompts import AGENT_ORDER, AGENT_PROFILES, TRADING_AGENT_ORDER
 from scheduler import start_scheduler
+import public_mask
 
 init_db()
 
@@ -476,6 +477,11 @@ def _cipher_agent_names(rows):
     return rows
 
 
+def _mask_past_feed(rows):
+    """공개 응답용 — 과거 피드 메시지에 남은 청산 기준 수치를 가린다(#293). DB 원문은 그대로."""
+    return public_mask.mask_rows(rows, ("content", "summary"))
+
+
 # 한 번에 퍼갈 수 있는 메시지 상한 — 없으면 limit=999999999 한 방에 전체 아카이브가 덤프된다
 _MAX_MESSAGE_PAGE = 500
 
@@ -487,7 +493,7 @@ _PUB_CACHE = "public, max-age=2, s-maxage=5"   # 관전 공용 GET — CF Cache 
 def api_messages(response: Response, since: int = 0, limit: int = 100, desk: str = None):
     # desk 없음 → committee(라이브) / 'fund' → AI펀드 관전 내레이션. 이니셜은 출력에서 ROT13 치환.
     response.headers["Cache-Control"] = _PUB_CACHE
-    return _cipher_agent_names(get_messages_since(since, limit=min(limit, _MAX_MESSAGE_PAGE), desk=desk))
+    return _cipher_agent_names(_mask_past_feed(get_messages_since(since, limit=min(limit, _MAX_MESSAGE_PAGE), desk=desk)))
 
 
 @app.get("/api/messages/latest")
@@ -495,7 +501,7 @@ def api_messages_latest(response: Response, n: int = 200, desk: str = None):
     """페이지 초기 로드용 — 최근 N개 메시지 한 번에 반환."""
     from db import get_recent_messages
     response.headers["Cache-Control"] = _PUB_CACHE
-    return _cipher_agent_names(get_recent_messages(min(n, _MAX_MESSAGE_PAGE), desk=desk))
+    return _cipher_agent_names(_mask_past_feed(get_recent_messages(min(n, _MAX_MESSAGE_PAGE), desk=desk)))
 
 
 @app.get("/api/market")
@@ -804,6 +810,11 @@ def _mask_rule_reasons(positions):
     return positions
 
 
+def _mask_past_reasons(positions):
+    """공개 응답용 — 과거 포지션의 매수·매도 사유에 남은 청산 기준 수치를 가린다(#293). DB 원문은 그대로."""
+    return public_mask.mask_rows(positions, ("reasoning", "exit_reasoning"))
+
+
 def _rule_account_rows(acct, closed_keep=30):
     """공개 규칙봇 계좌 패널용 — 열린 포지션 전부 + 최근 청산 일부.
     분할매수 계좌는 열린 행이 많아 데스크처럼 '최근 30행'으로 자르면 보유가 잘린다."""
@@ -848,12 +859,12 @@ def api_portfolio():
     pf = get_shared_portfolio("main")
     pf["market_status"] = is_market_open()
     pf["initial_balance"] = INITIAL_BALANCE
-    pf["positions"] = _strip_private_fields(_enrich_positions(main_pos))
+    pf["positions"] = _strip_private_fields(_mask_past_reasons(_enrich_positions(main_pos)))
 
     # 서브(트레이딩) 계좌
     sub = get_shared_portfolio("sub")
     sub["initial_balance"] = TRADING_BALANCE
-    sub["positions"] = _strip_private_fields(_enrich_positions(sub_pos))
+    sub["positions"] = _strip_private_fields(_mask_past_reasons(_enrich_positions(sub_pos)))
     pf["sub"] = sub
 
     return pf
@@ -864,7 +875,7 @@ def api_positions():
     from db import hidden_rule_accounts
     hidden = hidden_rule_accounts()            # 공개 플래그가 꺼진 규칙봇 계좌(기본: 전부) — #245·#269
     rows = [p for p in get_all_positions(60) if p.get("account") not in hidden]
-    return _strip_private_fields(_mask_rule_reasons(rows[:50]))
+    return _strip_private_fields(_mask_past_reasons(_mask_rule_reasons(rows[:50])))
 
 
 @app.get("/api/fund-report")
@@ -961,7 +972,7 @@ def api_fund():
     accounts = {}
     for acct in DESK_ACCOUNTS + rule_accts:               # 대형주 / 발굴주 (+ 공개된 규칙봇 계좌) — v1 포트폴리오 패널 그대로 씀
         pf = get_shared_portfolio(acct)
-        rows = _enrich_positions(desk_rows[acct])
+        rows = _mask_past_reasons(_enrich_positions(desk_rows[acct]))
         from db import get_restructure_realized
         _rs = get_restructure_realized(acct)                 # 재편·오너지시 실현 분리(#201)
         accounts[acct] = {

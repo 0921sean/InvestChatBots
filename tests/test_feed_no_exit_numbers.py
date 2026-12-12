@@ -5,7 +5,10 @@
 
 수치는 비공개 모듈에 있으므로(#285) 실제와 무관한 '눈에 띄는' 시험용 선을 주입하고,
 그 값이 어떤 표기로도 공개 출력에 없음을 확인한다. 선에 닿은 순간의 문장에는 퍼센트가 아예 없어야 한다
-(그 순간의 수익률이 곧 선의 근삿값이다). 평소 홀드 문장의 현재 수익률은 계좌 패널에 이미 공개된 사실이라 남는다."""
+(그 순간의 수익률이 곧 선의 근삿값이다). 평소 홀드 문장의 현재 수익률은 계좌 패널에 이미 공개된 사실이라 남는다.
+
+과거 기록(#293): 위 변경 전에 쌓인 피드·사유는 DB에 옛 문구 그대로 있다. DB는 건드리지 않고 공개 응답으로
+나가는 순간에만 가린다(public_mask) — 파일 끝의 '과거 기록' 묶음이 옛 문구를 DB에 심고 공개 응답을 확인한다."""
 import re
 
 import pytest
@@ -240,3 +243,197 @@ def test_index_account_exit_reason_names_no_line(monkeypatch):
                         lambda pid, price, exit_reasoning="": (reasons.append(exit_reasoning), (0, None))[1])
     assert aifund.run_q_index_desk()["sold"] == ["QQQ"]
     assert reasons == ["Q지수 long 청산(추세 반전)"]
+
+
+# ── 과거 기록: 공개 응답에서만 가린다(#293) ──────────────────────────
+# #289 이전 코드가 찍은 문구는 DB에 그대로 남아 있다. DB는 건드리지 않고, 공개 API로 나가는 순간에만
+# 옛 문구를 지금 코드의 문구로 바꾼다(public_mask). 아래 옛 문구 틀은 그때 코드 그대로다 — 수치 자리만 변수.
+def _labels(rule):
+    return tuple(aifund._pct_label(rule[k]) for k in ("stop", "half_at", "floor"))
+
+
+def _old_timing_feed(tk, pnl, rule):
+    """타이밍 담당의 옛 보유 점검 문구(관전 피드)."""
+    s, h, f = _labels(rule)
+    return {"header": f"보유 점검 — 룰은 심플합니다: {s} 손절, {h} 절반 익절, 그 뒤엔 {f} 사수.",
+            "stop": f"🔴 {tk} 손절선 터치({pnl:+.1f}%) — 룰대로 끊습니다. 미련 없이.",
+            "half-take": f"🟢 {tk} {h} 도달({pnl:+.1f}%) — 절반 익절, 나머지는 {f}를 바닥 삼아 달리게 둡니다.",
+            "hold": f"{tk} {pnl:+.1f}% — 룰 범위 안, 홀드.",
+            "floor-exit": f"🔴 {tk} 절반 익절 후 {f} 바닥({pnl:+.1f}%) — 잔량 정리. 이익은 지켰습니다.",
+            "half-hold": f"{tk} 절반 익절 상태 {pnl:+.1f}% — {f} 위, 잔량 홀드."}
+
+
+def _old_timing_reason(rule):
+    """대형주 계좌의 옛 매도 사유."""
+    s, h, f = _labels(rule)
+    return {"stop": f"룰 손절 ({s})", "half-take": f"룰 절반 익절 ({h})",
+            "floor-exit": f"룰 트레일 청산 (절반 익절 후 {f} 바닥)"}
+
+
+_OLD_BREAKOUT = ("차트가 오랜 저항을 뚫고 신고가로 올라섰습니다(정배열 추세 확인). 돌파 직후가 추세의 "
+                 "초입인 경우가 많아 룰대로 진입합니다 — 청산도 룰이 지킵니다({s} 손절·{h} 절반 익절).")
+
+
+@pytest.mark.parametrize("half_exited, close, kind", [
+    (0, 80.0, "stop"), (0, 150.0, "half-take"), (0, 110.0, "hold"), (1, 101.0, "floor-exit"), (1, 120.0, "half-hold"),
+], ids=["stop", "half-take", "hold", "floor-exit", "half-hold"])
+def test_past_timing_records_read_like_todays(monkeypatch, half_exited, close, kind):
+    # 옛 문구를 가린 결과 = 지금 코드가 같은 상황에서 찍는 문구(글자 단위). 과거 기록과 새 기록이 같은 말로 읽힌다
+    import public_mask
+    pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": half_exited}
+    out = _execute_setup(monkeypatch, pos, close)
+    monkeypatch.setattr(aifund, "stock_name", lambda c: c)
+    aifund.run_largecap_execute()
+    header = next(t for t in out["feed"] if t.startswith("보유 점검"))
+    line = next(t for t in out["feed"][out["feed"].index(header) + 1:] if "AAPL" in t)
+    old = _old_timing_feed(aifund._tk("AAPL"), (close / 100.0 - 1) * 100, RULE)
+    assert _leaks([old["header"]]) and public_mask.mask_exit_numbers(old["header"]) == header
+    assert public_mask.mask_exit_numbers(old[kind]) == line
+    old_reason = _old_timing_reason(RULE).get(kind)
+    assert [public_mask.mask_exit_numbers(r) for r in [old_reason] if r] == out["reasons"]
+
+
+def test_past_records_of_other_paths_read_like_todays():
+    import public_mask
+    import trading_strategies as ts
+    v1 = f"{V1_STOP * 100:.0f}%"
+    flat, deep = [100.0] * 40, ts.HARD_STOP_PCT - 5
+    hard = f"{ts.HARD_STOP_PCT:.0f}% 하드스톱 ({deep:.1f}%)"
+    s, h, _ = _labels(RULE)
+    cases = [
+        # 발굴주 재해선 재검토 — 피드 라벨 · 매도 사유(그때 수익률이 붙어 있었다)
+        ("🚨 TESTCO 재해선 재검토(매수가 대비 -41.4%) — 수주잔고 견조",
+         "🚨 TESTCO 재해선 재검토(매수가 대비 큰 폭 하락) — 수주잔고 견조"),
+        ("S 논지 훼손 청산 (재해선 -41.4% 재검토)", "S 논지 훼손 청산 (재해선 재검토)"),
+        # 돌파 진입 사유 — 체결 후 공개되는 매수 사유의 꼬리
+        ("봇 자율 매수 (Q) · " + _OLD_BREAKOUT.format(s=s, h=h),
+         "봇 자율 매수 (Q) · " + _OLD_BREAKOUT.split("({s}")[0] + "."),
+        # v1 손절 점검 — 시스템 메시지 · 매도 사유(손실률 줄은 지금 코드도 남긴다)
+        (f"✅ 손절 라인({v1}) 도달 종목 없음", "✅ 손절 라인 도달 종목 없음"),
+        (f"📋 테스트 손절({v1}) 후 피드백 라운드\n매수 당시 어떤 판단이 틀렸는지", "📋 테스트 손절 후 피드백 라운드\n매수 당시 어떤 판단이 틀렸는지"),
+        (f"자동 손절 ({v1} 도달)\n진입가 100.00 → 현재가 68.70\n손실률: -31.3%",
+         "자동 손절 (손절 기준 도달)\n진입가 100.00 → 현재가 68.70\n손실률: -31.3%"),
+        # 규칙엔진 청산 사유 — 매도 사유("봇: 사유")와 피드 한 줄. 배수·지표 자리는 실제와 무관한 표기로 채운다
+        (f"차트천재: {hard}", "차트천재: " + ts.momentum_manage(flat, 50, 100, 95, False, deep)[1]),
+        (f"테스트 매도 — {hard}·손익 -413,000원", "테스트 매도 — 하드스톱·손익 -413,000원"),
+        ("[부분청산 50%: 차트천재: 목표 9:9 절반 익절] ",
+         "[부분청산 50%: 차트천재: " + ts.momentum_manage(flat, 500, 100, 95, False, 5.0)[1] + "] "),
+        ("차트천재: 목표 9:9 익절", "차트천재: " + ts.should_exit(ts.MOMENTUM, flat, 5.0, price=500, stop=95, entry=100)[1]),
+        ("차트천재: 추세 이탈(XX·YY99)", "차트천재: 추세 이탈"),
+        # 지수 계좌 청산 사유
+        ("Q지수 long 청산(99XX 반전)", "Q지수 long 청산(추세 반전)"),
+    ]
+    for old, new in cases:
+        assert public_mask.mask_exit_numbers(old) == new
+        assert public_mask.mask_exit_numbers(new) == new      # 지금 문구는 그대로 지나간다(두 번 가려도 같다)
+        assert not LEAK.search(new)
+
+
+def test_mask_leaves_ordinary_sentences_alone():
+    # 옛 문구 틀이 아니면 손대지 않는다 — '청산 용어 + 퍼센트'를 통째로 거르면 멀쩡한 문장이 망가진다(#289에서 확인)
+    import public_mask
+    for text in ("실적 바닥을 다지는 구간 — 영업이익률 12%, 매출 +115%",
+                 "AAPL (애플) +10.0% — 룰 범위 안, 홀드.",                    # 평소 수익률은 공개된 사실
+                 "주가가 추세 이탈(거래량 동반 하락) 조짐이라 관망합니다.",
+                 "목표 매출 2배 달성 여부를 봅니다.",
+                 "저라면 -15% 밑에서는 다시 봅니다.",                         # 봇이 지어 쓴 수치는 잡지 않는다(실제 선 값은 봇에게 가지 않는다)
+                 "손절(최근 저점)", "본전 회귀(잔량 청산)", "펀더 청산(P,W)", ""):
+        assert public_mask.mask_exit_numbers(text) == text
+    assert public_mask.mask_exit_numbers(None) is None
+    assert public_mask.mask_rows([{"content": None}, {}], ("content", "summary")) == [{"content": None}, {}]
+
+
+@pytest.fixture(params=["sample", "private"])
+def lines(request):
+    """(대형주 청산 룰, 발굴주 재해선, v1 손절선). 'private'은 운영 Mac에만 있는 비공개 모듈의 실제 선을
+    실행 중에만 읽는다 — 값은 이 파일 어디에도 적지 않는다. 모듈이 없으면(CI·워크트리) 건너뛴다."""
+    if request.param == "sample":
+        return RULE, DISASTER, V1_STOP
+    sp = pytest.importorskip("strategy_private")
+    got = tuple(getattr(sp, k, None) for k in ("LARGECAP_EXIT_RULE", "DISCOVERY_DISASTER_PCT", "V1_STOP_LOSS_PCT"))
+    if not got[0] or None in got:
+        pytest.skip("비공개 모듈에 청산 기준이 없다")
+    return got
+
+
+def test_past_records_are_masked_in_public_responses_only(tmp_path, monkeypatch, lines):
+    """옛 문구에 선 값을 넣어 DB에 심고 공개 응답을 본다 — 수치는 어디에도 없고, DB 원문은 그대로다."""
+    import json
+    import db
+    import trading_strategies as ts
+    from fastapi import Response
+    rule, disaster, v1_stop = lines
+    leak = _leak_re(*rule.values(), disaster, v1_stop * 100)
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "past.db"))
+    db.init_db()                                   # main import가 cycle_state를 읽는다 — 스키마 먼저
+    import main
+    monkeypatch.setattr(main, "_ensure_prices", lambda positions: None)   # 시세 조회(네트워크) 차단
+    monkeypatch.setattr(main, "_price_cache", {})
+    db.ensure_desk_accounts()
+    s, h, f = _labels(rule)
+    v1 = f"{v1_stop * 100:.0f}%"
+    hard = f"{ts.HARD_STOP_PCT:.0f}% 하드스톱 (-26.3%)"
+
+    # 관전 피드 — 타이밍 담당의 보유 점검 여섯 줄 + 재해선 재검토 라벨 / v1 피드 — 손절 점검·규칙엔진 한 줄
+    for kind, pnl in (("header", 0), ("stop", -41.4), ("half-take", 52.6), ("hold", 21.7),
+                      ("floor-exit", 1.3), ("half-hold", 21.7)):
+        db.save_message(None, "Q", "rule", _old_timing_feed("AAPL", pnl, rule)[kind], desk="fund")
+    db.save_message(None, "S", "sonnet", "🚨 TESTCO 재해선 재검토(매수가 대비 -44.4%) — 수주잔고 견조", desk="fund")
+    rid = db.create_round("position-eval")
+    db.save_message(rid, "System", None, f"✅ 손절 라인({v1}) 도달 종목 없음")
+    db.save_message(rid, "System", None, f"📋 테스트 손절({v1}) 후 피드백 라운드\n매수 당시 어떤 판단이 틀렸는지")
+    db.save_message(rid, "차트천재", "", f"테스트 매도 — {hard}·손익 -263,000원")
+
+    # 포지션 사유 — 대형주(돌파 진입 사유·룰 손절·트레일·열린 포지션의 부분청산) · 발굴주 · v1 장기 · v1 트레이딩
+    def closed(account, code, reasoning, exit_reasoning):
+        pid, err = db.buy_shared_position(code, code, 100.0, 1_000_000, reasoning, "US", account=account)
+        assert not err
+        db.sell_shared_position(pid, 90.0, exit_reasoning)
+
+    closed("대형주", "STOPX", "봇 자율 매수 (Q) · " + _OLD_BREAKOUT.format(s=s, h=h), f"룰 손절 ({s})")
+    closed("대형주", "TRAIL", "봇 자율 매수 (P,W)", f"룰 트레일 청산 (절반 익절 후 {f} 바닥)")
+    pid, _ = db.buy_shared_position("HALFX", "HALFX", 100.0, 1_000_000, "봇 자율 매수 (P)", "US", account="대형주")
+    db.sell_partial(pid, 0.5, 150.0, f"룰 절반 익절 ({h})")
+    closed("발굴주", "DISAS", "발굴주 매수 (S)", "S 논지 훼손 청산 (재해선 -44.4% 재검토)")
+    closed("main", "VONEX", "테스트 매수", f"자동 손절 ({v1} 도달)\n진입가 100.00 → 현재가 68.70\n손실률: -31.3%")
+    closed("sub", "HARDX", "테스트 매수", f"차트천재: {hard}")
+
+    def stored():
+        return ([m["content"] for m in db.get_messages_since(0, limit=500, desk="all")],
+                [(p["reasoning"], p["exit_reasoning"]) for p in db.get_all_positions(100)])
+
+    before = stored()
+    assert sum(1 for t in before[0] if leak.search(t)) >= 6                      # 심은 원문에는 선 값이 있다 — 헛도는 검사 방지
+    assert sum(1 for pair in before[1] if leak.search(" ".join(x or "" for x in pair))) >= 4
+
+    out = {name: json.dumps(body, ensure_ascii=False, default=str) for name, body in {
+        "fund feed": main.api_messages(Response(), since=0, limit=500, desk="fund"),
+        "fund feed latest": main.api_messages_latest(Response(), n=500, desk="fund"),
+        "v1 feed": main.api_messages(Response(), since=0, limit=500),
+        "v1 feed latest": main.api_messages_latest(Response(), n=500),
+        "positions": main.api_positions(),
+        "portfolio": main.api_portfolio(),
+        "fund": main.api_fund(),
+    }.items()}
+    for name, text in out.items():
+        assert not leak.search(text), name                                       # 선 값은 어떤 표기로도 없다
+        for touched in ("-41.4%", "+52.6%", "+1.3%", "-44.4%", "-26.3%"):         # 선에 닿은 순간의 수익률도 없다
+            assert touched not in text, (name, touched)
+
+    # 무슨 일이 있었는지는 지금 문구로 그대로 읽힌다 — 응답마다 심은 기록이 실제로 실려 있다
+    expect = {
+        "fund feed": ("손절 기준 아래면 끊고", "손절 기준 하회", "익절 기준 도달", "바닥선 하회", "바닥선 위, 잔량 홀드",
+                      "+21.7% — 룰 범위 안, 홀드", "재해선 재검토(매수가 대비 큰 폭 하락)"),
+        "v1 feed": ("손절 라인 도달 종목 없음", "손절 후 피드백 라운드", "하드스톱·손익"),
+        "positions": ("청산도 룰이 지킵니다.", '"exit_reasoning": "룰 손절"', "룰 트레일 청산 (절반 익절 후 바닥선)",
+                      "[부분청산 50%: 룰 절반 익절]", "(재해선 재검토)", "자동 손절 (손절 기준 도달)", "차트천재: 하드스톱"),
+        "portfolio": ("자동 손절 (손절 기준 도달)", "차트천재: 하드스톱"),
+        "fund": ("청산도 룰이 지킵니다.", '"exit_reasoning": "룰 손절"', "룰 트레일 청산 (절반 익절 후 바닥선)",
+                 "[부분청산 50%: 룰 절반 익절]", "(재해선 재검토)"),
+    }
+    expect["fund feed latest"], expect["v1 feed latest"] = expect["fund feed"], expect["v1 feed"]
+    for name, markers in expect.items():
+        for marker in markers:
+            assert marker in out[name], (name, marker)
+
+    assert stored() == before                                                    # DB 원문은 한 글자도 바뀌지 않았다
