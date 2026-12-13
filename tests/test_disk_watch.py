@@ -1,4 +1,5 @@
-"""디스크 여유 감시(#295) — 임계 경계 · 하루 1회 캡 · 단계 전환 · 상황판 한 줄 · 워크데이 배선 · 15분 워치독 잡 배선.
+"""디스크 여유 감시(#295) — 임계 경계 · 하루 1회 캡 · 단계 전환 · 상황판 한 줄 · 워크데이 배선 · 15분 워치독 잡 배선
+· 경고 야간 보류(#299).
 
 디스크 여유와 오너 알림은 전부 목킹한다(실제 디스크 상태·실발송과 무관하게 같은 결과). DB는 일회용.
 """
@@ -14,15 +15,18 @@ GB = 1024          # ops.disk_free_mb 단위(MB) 기준 1GB
 
 @pytest.fixture
 def disk(tmp_path, monkeypatch):
-    """일회용 DB + 목킹된 디스크 여유(`disk.free_mb`) · 날짜(`disk.day`) · 오너 알림 기록(`disk.sent`)."""
+    """일회용 DB + 목킹된 디스크 여유(`disk.free_mb`) · 날짜·시(`disk.day`·`disk.hour`, 기본 09시) · 오너 알림 기록(`disk.sent`)."""
     import db, notifier, ops
     monkeypatch.setenv("DB_PATH", str(tmp_path / "disk.db"))
     db.init_db()
-    st = types.SimpleNamespace(free_mb=100 * GB, day=14, sent=[])
+    st = types.SimpleNamespace(free_mb=100 * GB, day=14, hour=9, sent=[])
     monkeypatch.setattr(ops, "DISK_WARN_GB", 5.0)                 # 셸의 오버라이드와 무관하게 기본선으로
     monkeypatch.setattr(ops, "DISK_CRIT_GB", 2.0)
+    monkeypatch.setattr(ops, "DISK_WARN_QUIET_START", 22)
+    monkeypatch.setattr(ops, "DISK_WARN_QUIET_END", 8)
     monkeypatch.setattr(ops, "disk_free_mb", lambda: st.free_mb)
-    monkeypatch.setattr(ops, "_kst", lambda: datetime(2026, 12, st.day, 9, 0, tzinfo=timezone(timedelta(hours=9))))
+    monkeypatch.setattr(ops, "_kst",
+                        lambda: datetime(2026, 12, st.day, st.hour, 0, tzinfo=timezone(timedelta(hours=9))))
     monkeypatch.setattr(notifier, "notify", lambda title, body, **k: st.sent.append((title, body)))
     return st
 
@@ -151,6 +155,107 @@ def test_alert_goes_out_even_if_cap_write_fails(disk, monkeypatch):
     assert len(disk.sent) == 1 and "라이브 DB 쓰기 실패 위험" in disk.sent[0][1]
 
 
+# ── 경고 야간 보류(#299) — 경고는 밤에 미뤄 아침 첫 체크에, 위험은 24시간 즉시 ──
+def _at(st, day, hour, free_mb):
+    st.day, st.hour = day, hour
+    return _check(st, free_mb)["notified"]
+
+
+@pytest.mark.parametrize("hour, sent", [
+    (21, True),                   # 보류 시작 직전
+    (22, False),                  # 시작 시각부터 보류(포함)
+    (23, False), (0, False), (7, False),
+    (8, True),                    # 끝 시각의 첫 체크부터 발송(미포함)
+    (12, True),
+])
+def test_warning_quiet_hours_boundaries(disk, hour, sent):
+    assert _at(disk, 14, hour, 4 * GB) is sent
+    assert len(disk.sent) == (1 if sent else 0)
+
+
+def test_night_warning_is_held_until_first_morning_check(disk):
+    import db
+    assert _at(disk, 14, 23, 4 * GB) is False                     # 밤 11시 — 경고선 아래지만 보내지 않는다
+    for hour in (0, 3, 7):                                        # 자정을 넘겨 캡의 하루가 바뀌어도 계속 보류
+        assert _at(disk, 15, hour, 4 * GB) is False
+    assert disk.sent == []
+    for day in ("2026-12-14", "2026-12-15"):                      # 보류는 캡을 쓰지 않는다 — 썼다면 아침 발송이 막힌다
+        assert db.count_daily_counter("disk_alert_warning", day) == 0
+    assert _at(disk, 15, 8, int(3.4 * GB)) is True                # 아침 첫 체크 — 그때 다시 잰 값으로
+    assert len(disk.sent) == 1 and "경고" in disk.sent[0][0] and "3.4GB" in disk.sent[0][1]
+    for hour in (8, 12, 21, 22, 23):                              # 그날 캡은 그대로 하루 1회
+        assert _at(disk, 15, hour, 3 * GB) is False
+    assert len(disk.sent) == 1
+    assert db.count_daily_counter("disk_alert_warning", "2026-12-15") == 1
+
+
+def test_night_warning_that_recovers_by_morning_sends_nothing(disk):
+    # 보류는 '적어 뒀다 보내기'가 아니다 — 아침에 다시 재서 그때도 선 아래일 때만 알린다
+    assert _at(disk, 14, 23, 4 * GB) is False
+    assert _at(disk, 15, 8, 20 * GB) is False
+    assert disk.sent == []
+
+
+@pytest.mark.parametrize("hour", [22, 23, 0, 3, 7])
+def test_night_critical_is_immediate(disk, hour):
+    assert _at(disk, 14, hour, 1 * GB) is True
+    (title, body), = disk.sent
+    assert "위험" in title and "라이브 DB 쓰기 실패 위험" in body
+    assert _at(disk, 14, hour, 1 * GB) is False                   # 위험의 하루 1회 캡은 밤에도 그대로
+    assert len(disk.sent) == 1
+
+
+def test_daytime_warning_then_next_one_waits_for_morning(disk):
+    # 낮에 알린 날 밤은 조용하고, 다음 날 몫은 자정 틱이 아니라 아침에 나간다(#296 이후의 00:00 경고가 없어진다)
+    assert _at(disk, 14, 10, 4 * GB) is True
+    for day, hour in ((14, 22), (14, 23), (15, 0), (15, 7)):
+        assert _at(disk, day, hour, 4 * GB) is False
+    assert len(disk.sent) == 1
+    assert _at(disk, 15, 8, 4 * GB) is True
+    assert len(disk.sent) == 2
+
+
+def test_held_warning_escalating_at_night_alerts_at_once(disk):
+    # 밤에 경고를 미루던 중 위험선 아래로 — 위험은 아침을 기다리지 않는다
+    assert _at(disk, 15, 1, 4 * GB) is False
+    assert _at(disk, 15, 2, 1 * GB) is True
+    assert len(disk.sent) == 1 and "위험" in disk.sent[0][0]
+    assert _at(disk, 15, 8, 3 * GB) is False                      # 위험을 알린 날의 경고는 생략(기존 규칙) — 아침에도
+    assert len(disk.sent) == 1
+    assert _at(disk, 16, 8, 3 * GB) is True and "경고" in disk.sent[-1][0]   # 다음 날 아침엔 경고
+
+
+def test_daytime_warning_escalating_at_night_alerts_again(disk):
+    assert _at(disk, 14, 10, 4 * GB) is True
+    assert _at(disk, 14, 23, 1 * GB) is True                      # 낮에 경고를 알린 날 밤의 위험 — 한 번 더(기존 규칙)
+    assert [("경고" in t, "위험" in t) for t, _ in disk.sent] == [(True, False), (False, True)]
+
+
+def test_critical_cap_rolls_over_at_midnight_as_before(disk):
+    # 위험은 손대지 않았다 — 캡의 하루가 바뀌면 밤이어도 다시 알린다
+    assert _at(disk, 14, 23, 1 * GB) is True
+    assert _at(disk, 15, 0, 1 * GB) is True
+    assert len(disk.sent) == 2
+
+
+def test_quiet_hours_env_override(monkeypatch):
+    # 경계 시각도 import 시점에 환경변수를 읽는다 — 별도 사본으로 확인(위 임계값 테스트와 같은 방식)
+    import importlib.util, ops
+
+    def quiet_hours(start=None, end=None):
+        for name, v in (("DISK_WARN_QUIET_START", start), ("DISK_WARN_QUIET_END", end)):
+            monkeypatch.delenv(name, raising=False) if v is None else monkeypatch.setenv(name, v)
+        spec = importlib.util.spec_from_file_location("ops_env_probe", ops.__file__)
+        probe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(probe)
+        return [h for h in range(24) if probe._disk_warn_quiet(h)]
+
+    assert quiet_hours() == [0, 1, 2, 3, 4, 5, 6, 7, 22, 23]      # 기본 22시~08시
+    assert quiet_hours("23", "6") == [0, 1, 2, 3, 4, 5, 23]       # 자정을 넘는 구간
+    assert quiet_hours("1", "5") == [1, 2, 3, 4]                  # 같은 날 안의 구간
+    assert quiet_hours("0", "0") == []                            # 시작=끝 → 보류 없음(종전 동작)
+
+
 # ── 주간 상황판 한 줄 ───────────────────────────────────
 @pytest.mark.parametrize("free_mb, line", [
     (int(12.3 * GB), "디스크 여유 12.3GB (정상)"),
@@ -262,6 +367,20 @@ def test_watchdog_job_alerts_off_hours_within_the_same_daily_cap(disk, monkeypat
     disk.free_mb = 1 * GB                                         # 밤사이 위험선 아래로 — 한 번 더
     job(); job()
     assert [("경고" in t, "위험" in t) for t, _ in disk.sent] == [(True, False), (False, True)]
+
+
+def test_both_callers_hold_night_warnings_but_not_critical(disk, monkeypatch):
+    # 야간 보류(#299)는 ops.check_disk_space 안에 있다 — 워치독 잡과 워크데이 감시가 같은 규칙을 탄다
+    job, _ = _watchdog_job(monkeypatch)
+    disk.day, disk.hour, disk.free_mb = 19, 2, 4 * GB             # 2026-12-19(토) 새벽 2시
+    job(); aifund._disk_watch()
+    assert disk.sent == []
+    disk.hour = 8                                                 # 아침 첫 틱 — 어느 쪽이 먼저 불러도 1회
+    job(); aifund._disk_watch()
+    assert len(disk.sent) == 1 and "경고" in disk.sent[0][0]
+    disk.day, disk.hour, disk.free_mb = 20, 2, 1 * GB             # 다음 날 새벽 위험선 아래로 — 그 틱에서 즉시
+    job()
+    assert len(disk.sent) == 2 and "위험" in disk.sent[1][0]
 
 
 def test_watchdog_job_survives_disk_check_failure(monkeypatch):
