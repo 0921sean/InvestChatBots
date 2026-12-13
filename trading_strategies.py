@@ -203,7 +203,7 @@ def meanrev_exit_reason(closes: list[float]):
 
 def momentum_manage(closes, price, entry, stop, half_exited, pnl_pct):
     """§2.3 모멘텀 v2 관리 → (action, 사유). action ∈ 'hold'|'half'|'full'.
-    손절=전량 / 목표(1:2) 도달=절반익절 / 추세이탈(DC·RSI50)=전량 / 절반후 본전=잔량 전량.
+    손절=전량 / 목표(1:2) 도달=절반익절 / 추세이탈(DC·RSI 중립선 이탈)=전량 / 절반후 본전=잔량 전량.
     백테스트 검증본과 동일 규칙. 하드스톱은 전량 최우선."""
     if pnl_pct is not None and pnl_pct <= HARD_STOP_PCT:
         return "full", "하드스톱"
