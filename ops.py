@@ -17,6 +17,8 @@ BACKUP_DIR = os.getenv("BACKUP_DIR", "backups")
 OFFSITE_DIR = os.getenv("OFFSITE_DIR", "")            # 있으면 백업을 여기로도 복사(예: 동기화 폴더)
 BACKUP_KEEP = int(os.getenv("BACKUP_KEEP", "14"))     # 최근 N개 보관(회전)
 DISK_MIN_MB = int(os.getenv("DISK_MIN_MB", "500"))    # 여유 디스크 최소치(미만이면 세이프모드)
+DISK_WARN_GB = float(os.getenv("DISK_WARN_GB", "5"))  # 경고선(GB) — 미만이면 오너 알림(#295)
+DISK_CRIT_GB = float(os.getenv("DISK_CRIT_GB", "2"))  # 위험선(GB) — 미만이면 '라이브 DB 쓰기 실패 위험' 알림
 HEARTBEAT_STALE_SEC = int(os.getenv("HEARTBEAT_STALE_SEC", "5400"))  # 90분+ 무하트비트=정지 의심
 
 
@@ -70,6 +72,48 @@ def disk_free_mb() -> int:
         return int(shutil.disk_usage(os.path.abspath(_db_path()) or ".").free / (1024 * 1024))
     except Exception:
         return -1
+
+
+# ── 디스크 여유 2단계 감시(#295) — 세이프모드 선(DISK_MIN_MB)에 닿기 전에 오너에게 알린다 ──
+def disk_level(free_mb: int):
+    """여유 MB → 'critical'(위험선 미만) · 'warning'(경고선 미만) · None(정상 또는 측정 실패)."""
+    if free_mb < 0:
+        return None
+    if free_mb < DISK_CRIT_GB * 1024:
+        return "critical"
+    return "warning" if free_mb < DISK_WARN_GB * 1024 else None
+
+
+def disk_status_line(free_mb: int = None) -> str:
+    """현재 디스크 여유 한 줄 — 오너 알림 본문과 주간 상황판이 같이 쓴다."""
+    free_mb = disk_free_mb() if free_mb is None else free_mb
+    if free_mb < 0:
+        return "디스크 여유: 측정 실패"
+    line = f"디스크 여유 {free_mb / 1024:.1f}GB"
+    level = disk_level(free_mb)
+    if level == "critical":
+        return f"{line} — 🚨 위험({DISK_CRIT_GB:g}GB 미만) · 라이브 DB 쓰기 실패 위험"
+    if level == "warning":
+        return f"{line} — ⚠️ 경고({DISK_WARN_GB:g}GB 미만)"
+    return f"{line} (정상)"
+
+
+def check_disk_space() -> dict:
+    """사이클 시작마다 호출 — 경고·위험 단계면 오너 알림. 단계별 하루 1회 캡(ops_state 일일 카운터 — 재시작 무관).
+    같은 날 경고→위험으로 나빠지면 한 번 더 알리고, 위험을 알린 날의 경고는 생략한다. LLM 0."""
+    free_mb = disk_free_mb()
+    level = disk_level(free_mb)
+    notified = False
+    if level:
+        from db import count_daily_counter, incr_daily_counter
+        today = _kst().strftime("%Y-%m-%d")
+        if not (count_daily_counter("disk_alert_critical", today)
+                or (level == "warning" and count_daily_counter("disk_alert_warning", today))):
+            _notify("🚨 디스크 여유 위험" if level == "critical" else "⚠️ 디스크 여유 경고",
+                    disk_status_line(free_mb) + " — 정리가 필요합니다.")
+            notified = True
+            incr_daily_counter(f"disk_alert_{level}", today)     # 알림 먼저 — 디스크가 차서 이 기록이 실패해도 알림은 나가 있다
+    return {"free_mb": free_mb, "level": level, "notified": notified}
 
 
 def db_integrity_ok(path=None) -> bool:
