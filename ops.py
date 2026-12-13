@@ -19,6 +19,8 @@ BACKUP_KEEP = int(os.getenv("BACKUP_KEEP", "14"))     # 최근 N개 보관(회�
 DISK_MIN_MB = int(os.getenv("DISK_MIN_MB", "500"))    # 여유 디스크 최소치(미만이면 세이프모드)
 DISK_WARN_GB = float(os.getenv("DISK_WARN_GB", "5"))  # 경고선(GB) — 미만이면 오너 알림(#295)
 DISK_CRIT_GB = float(os.getenv("DISK_CRIT_GB", "2"))  # 위험선(GB) — 미만이면 '라이브 DB 쓰기 실패 위험' 알림
+DISK_WARN_QUIET_START = int(os.getenv("DISK_WARN_QUIET_START", "22"))  # 경고 알림 야간 보류 시작(KST 시, 포함) — #299
+DISK_WARN_QUIET_END = int(os.getenv("DISK_WARN_QUIET_END", "8"))       # 보류 끝(KST 시, 미포함). 시작=끝이면 보류 없음
 HEARTBEAT_STALE_SEC = int(os.getenv("HEARTBEAT_STALE_SEC", "5400"))  # 90분+ 무하트비트=정지 의심
 
 
@@ -98,17 +100,26 @@ def disk_status_line(free_mb: int = None) -> str:
     return f"{line} (정상)"
 
 
+def _disk_warn_quiet(hour: int) -> bool:
+    """경고 단계 알림을 미루는 야간인가(KST 시) — 자정을 넘는 구간(22→8)도, 같은 날 안의 구간도 된다."""
+    s, e = DISK_WARN_QUIET_START, DISK_WARN_QUIET_END
+    return s <= hour < e if s <= e else (hour >= s or hour < e)
+
+
 def check_disk_space() -> dict:
     """워크데이 사이클 시작 + 15분 워치독 잡이 호출 — 경고·위험 단계면 오너 알림. 단계별 하루 1회 캡(ops_state 일일 카운터 — 재시작 무관).
-    같은 날 경고→위험으로 나빠지면 한 번 더 알리고, 위험을 알린 날의 경고는 생략한다. LLM 0."""
+    같은 날 경고→위험으로 나빠지면 한 번 더 알리고, 위험을 알린 날의 경고는 생략한다. LLM 0.
+    경고는 야간(DISK_WARN_QUIET_*)에 보내지 않고 캡도 쓰지 않는다 — 아침 첫 체크가 그날의 1회를 보낸다(#299). 위험은 24시간 즉시."""
     free_mb = disk_free_mb()
     level = disk_level(free_mb)
     notified = False
     if level:
         from db import count_daily_counter, incr_daily_counter
-        today = _kst().strftime("%Y-%m-%d")
+        now = _kst()
+        today = now.strftime("%Y-%m-%d")
         if not (count_daily_counter("disk_alert_critical", today)
-                or (level == "warning" and count_daily_counter("disk_alert_warning", today))):
+                or (level == "warning" and (_disk_warn_quiet(now.hour)
+                                            or count_daily_counter("disk_alert_warning", today)))):
             _notify("🚨 디스크 여유 위험" if level == "critical" else "⚠️ 디스크 여유 경고",
                     disk_status_line(free_mb) + " — 정리가 필요합니다.")
             notified = True
