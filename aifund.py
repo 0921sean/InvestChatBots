@@ -1819,6 +1819,8 @@ def run_weekly_report():
             L.append(f"결재 대기: {p0['ticker']} ({p0['code']}) @ {p0.get('decision_price')} — /admin")
     else:
         L.append("결재 대기 없음")
+    import ops
+    L.append(ops.disk_status_line())                          # 운영 Mac 디스크 여유(#295) — 경고·위험이면 정리 필요
     L += _watch_block()
 
     content = "\n".join(L)
@@ -2796,6 +2798,16 @@ def _run_alloc_review():
         return {"error": str(e)}
 
 
+def _disk_watch():
+    """디스크 여유 감시(#295) — 출근 직후와 라운드 시작마다 + 15분 워치독 잡(워크데이 밖 24시간).
+    LLM 0, 실패해도 호출한 쪽(워크데이·워치독)은 계속."""
+    try:
+        import ops
+        ops.check_disk_space()
+    except Exception as e:
+        logger.warning(f"디스크 여유 점검 실패: {e}")
+
+
 def run_workday():
     """워크데이 오케스트레이터 — keeper(매시)가 호출. 이미 근무 중이면 no-op.
     출근 → 아침 블록(전부 멱등·하루 1회 가드) → 종일 발굴 스터디 라운드 → WORKDAY_END_HOUR 퇴근.
@@ -2811,6 +2823,7 @@ def run_workday():
             ops.beat()                                   # 하트비트 — 워크데이가 돌고 있다는 증거
         except Exception:
             pass
+        _disk_watch()
         from agents import is_claude_token_exhausted
         first = _workday_date != _today_kst()
         _workday_date = _today_kst()
@@ -2826,6 +2839,7 @@ def run_workday():
         run_risk_review()                                        # 하루 1회 가드 내장
         rounds = 0
         while datetime.now(timezone(timedelta(hours=9))).hour < WORKDAY_END_HOUR:
+            _disk_watch()                                        # 낮 동안 줄어드는 것도 잡는다(알림은 단계별 하루 1회)
             if is_claude_token_exhausted():                      # 토큰 소진 → 쉬었다가 충전되면 재개
                 _time.sleep(15 * 60)
                 continue
