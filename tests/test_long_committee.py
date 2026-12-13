@@ -30,9 +30,29 @@ def test_earnings_bot_prompt_has_garp_keys():
 def test_majority_constants():
     import orchestrator as o
     assert o.BUY_MAJORITY == 3 and o.SELL_MAJORITY == 3
-    assert set(o.BUY_CONVICTION_TIERS) == {3, 4, 5}
-    # 2026-07-27 플랫 티어(절대금액): 3표=500만 / 4표=1000만 / 5표=1500만
-    assert o.BUY_CONVICTION_TIERS == {3: 5_000_000, 4: 10_000_000, 5: 15_000_000}
+
+
+def test_tally_amount_comes_from_tier_table():
+    # 금액 표는 비공개 모듈에만 있다(#297) — 시험용 표를 넘겨 계산만 본다. 값 ≥1 = 절대금액 / <1 = 자본 대비 비중
+    import orchestrator as o
+    buy4 = [("매수", 0)] * 4 + [("관망", 0)]
+    flat = {3: 1_100_000, 4: 2_200_000}
+    assert o._tally_votes(buy4, tiers=flat) == ("매수", 2_200_000)
+    assert o._tally_votes([("매수", 0)] * 5, tiers=flat) == ("매수", 1_100_000)      # 표에 없는 표 수 → 가장 작은 티어
+    assert o._tally_votes(buy4, tiers={3: 0.125, 4: 0.25}, capital=1_000_000) == ("매수", 250_000)
+    assert o._tally_votes(buy4, tiers={}) == ("매수", 0.0)                          # 표가 없으면 결정만 — 금액 0
+
+
+def test_execute_buy_skips_zero_amount(tmp_path, monkeypatch):
+    # 금액 표가 없어 0원이 넘어오면 체결하지 않는다(예시 금액으로 대신 사지 않는다)
+    import db
+    import orchestrator as o
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "v1.db"))
+    db.init_db()
+    said = []
+    monkeypatch.setattr(o, "_save_msg", lambda *a, **k: said.append(a))
+    o._execute_buy({"name": "TESTCO", "code": "TESTCO"}, 10.0, 0.0, [("봇", "[결정] 매수")], 1)
+    assert db.get_open_positions(account="main") == [] and said == []
 
 def test_tally_buy_needs_majority():
     import orchestrator as o

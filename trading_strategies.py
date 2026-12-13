@@ -6,10 +6,10 @@
 역추세 사보타주 방지). 하드스톱은 전략 무관 무조건 청산 백스톱.
 
   · 차트천재  = MACD+RSI 모멘텀(추세추종)          strategy='momentum'
-  · 역추세봇  = 평균회귀 20·2 평균회귀(과매도 반등)   strategy='meanrev'   (구 '빅픽처' 개명)
+  · 역추세봇  = 평균회귀(과매도 반등)              strategy='meanrev'   (구 '빅픽처' 개명)
 
-파라미터는 아래 상수 = 업계 표준 기본값. 명세 본문(§2.3/§2.4/§4) 확정 수치가 오면
-이 상수만 교체하면 된다. 지표는 외부 의존 없이 순수 파이썬(테스트 결정성·속도).
+파라미터(기간·임계값)는 비공개 모듈에서 읽는다 — 없으면 예시값(실제와 무관).
+지표는 외부 의존 없이 순수 파이썬(테스트 결정성·속도).
 입력은 '종가 리스트'(오래된→최신), 일봉 기준.
 """
 from __future__ import annotations
@@ -24,6 +24,10 @@ except ImportError:
     from strategy_private_example import (MACD_FAST, MACD_SLOW, MACD_SIGNAL, RSI_PERIOD,
         RSI_MOMENTUM_MIN, BB_PERIOD, BB_STD, MOM_GC_LOOKBACK, MOM_STOP_LOOKBACK,
         WEIGHT_PCT, MAX_POSITIONS, HARD_STOP_PCT)
+try:                                   # 모멘텀 분기의 과열선·지지 구간(#297) — 옛 비공개 파일엔 없을 수 있어 따로 읽는다
+    from strategy_private import RSI_OVERHEAT, RSI_SUPPORT_BAND
+except ImportError:
+    from strategy_private_example import RSI_OVERHEAT, RSI_SUPPORT_BAND
 
 MOMENTUM, MEANREV = "momentum", "meanrev"
 _MIN_BARS = MACD_SLOW + MACD_SIGNAL + 2   # 필요한 최소 종가 개수
@@ -107,9 +111,9 @@ def _gc_within(macd_line, signal, lookback) -> bool:
 
 def momentum_signal(closes: list[float]):
     """§2.3 GC + RSI 3분기 진입. 발화 종류 'A'/'B'/'C' 또는 None.
-      A(정석): GC + 50≤RSI<70 → 즉시.
-      B(약함): GC(최근) + 정배열 유지 + RSI가 50 상향돌파하는 캔들.
-      C(과열): GC(최근) + 정배열 유지 + RSI 70 이력 후 50 부근(45~55) 지지."""
+      A(정석): GC + RSI가 중립선 이상·과열선 미만 → 즉시.
+      B(약함): GC(최근) + 정배열 유지 + RSI가 중립선을 상향돌파하는 캔들.
+      C(과열): GC(최근) + 정배열 유지 + 과열 이력 후 지지 구간.   (선·구간 값은 비공개)"""
     macd_line, signal = macd_series(closes)
     rs = rsi_series(closes)
     if len(macd_line) < 2 or len(signal) < 2 or len(rs) < 2:
@@ -117,13 +121,13 @@ def momentum_signal(closes: list[float]):
     aligned = macd_line[-1] > signal[-1]                       # 정배열
     gc_now = macd_line[-2] <= signal[-2] and macd_line[-1] > signal[-1]
     r, prev_r = rs[-1], rs[-2]
-    if gc_now and 50 <= r < 70:
+    if gc_now and RSI_MOMENTUM_MIN <= r < RSI_OVERHEAT:
         return "A"
     if not (aligned and _gc_within(macd_line, signal, MOM_GC_LOOKBACK)):
         return None
-    if prev_r < 50 <= r:                                       # RSI 50 상향돌파
+    if prev_r < RSI_MOMENTUM_MIN <= r:                         # RSI 중립선 상향돌파
         return "B"
-    if max(rs[-MOM_GC_LOOKBACK:]) > 70 and 45 <= r <= 55:      # 과열 후 지지
+    if max(rs[-MOM_GC_LOOKBACK:]) > RSI_OVERHEAT and RSI_SUPPORT_BAND[0] <= r <= RSI_SUPPORT_BAND[1]:   # 과열 후 지지
         return "C"
     return None
 
@@ -168,12 +172,12 @@ def scan_entries(closes: list[float]) -> list[str]:
 
 # ── 청산 (연 전략 규칙으로만 + 하드스톱 백스톱) ───────────────
 def momentum_exit(closes: list[float]) -> bool:
-    """§2.3 잔량 청산 신호: MACD 데드크로스 OR RSI 50 하향이탈."""
+    """§2.3 잔량 청산 신호: MACD 데드크로스 OR RSI 중립선 하향이탈."""
     macd_line, signal = macd_series(closes)
     rs = rsi_series(closes)
     dc = (len(macd_line) >= 2 and len(signal) >= 2
           and macd_line[-2] >= signal[-2] and macd_line[-1] < signal[-1])
-    rsi_down = len(rs) >= 2 and rs[-2] >= 50 and rs[-1] < 50
+    rsi_down = len(rs) >= 2 and rs[-2] >= RSI_MOMENTUM_MIN and rs[-1] < RSI_MOMENTUM_MIN
     return bool(dc or rsi_down)
 
 

@@ -200,7 +200,7 @@ def backtest_stock(o, strategy, variant, market, market_ok=None, hard_stop_pct=N
             if strategy == "momentum":
                 hit_stop = closes[t] <= stop
                 hit_tgt = closes[t] >= target
-                trend_out = _dc(t) or (rs[t] is not None and rs[t] < 50)
+                trend_out = _dc(t) or (rs[t] is not None and rs[t] < ts.RSI_MOMENTUM_MIN)
                 if variant == "v1":     # 전량 청산
                     if hit_stop or hit_tgt or trend_out:
                         _record(entry, nxt, t + 1)

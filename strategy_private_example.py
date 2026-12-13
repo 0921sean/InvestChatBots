@@ -125,12 +125,14 @@ for _k, _c in (("P", "#5aa9e6"), ("W", "#c9a227"), ("S", "#e08a3c"), ("H", "#a78
 # ⚠️ 이 파일은 CI의 실제 폴백이다(CI엔 strategy_private.py가 없다).
 #    따라서 값이 '동작하는 값'이어야 한다 — 무의미한 더미를 넣으면 백테스트가
 #    신호를 못 내 테스트가 깨진다(2026-09-07에 실제로 깨뜨렸다).
-#    교과서 표준값(MACD 12/26/9, RSI 14, 볼밴 20/2)은 비밀이 아니라 그대로 두고,
-#    실제로 튜닝한 값만 '동작하되 다른' 값으로 둔다.
-MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9   # 교과서 표준(비밀 아님)
-RSI_PERIOD = 14                 # 교과서 표준
-RSI_MOMENTUM_MIN = 50.0         # RSI 중립선(표준)
-BB_PERIOD, BB_STD = 20, 2.0     # 교과서 표준
+#    그래서 전부 '동작하되 실제와 무관한' 예시값으로 둔다(#297부터 지표 기간·임계값도 포함 —
+#    어느 값이 실제와 같은지 이 파일에서는 알 수 없다).
+MACD_FAST, MACD_SLOW, MACD_SIGNAL = 10, 24, 8   # 예시
+RSI_PERIOD = 13                 # 예시
+RSI_MOMENTUM_MIN = 52.0         # 예시
+RSI_OVERHEAT = 68.0             # 예시 — 모멘텀 진입에서 '과열'로 보고 건너뛰는 선
+RSI_SUPPORT_BAND = (46.0, 56.0) # 예시 — '지지 구간' 분류 범위(진입 유형 라벨용)
+BB_PERIOD, BB_STD = 18, 2.2     # 예시
 MOM_GC_LOOKBACK = 3             # ← 실제 튜닝값과 다름
 MOM_STOP_LOOKBACK = 10          # ← 실제 튜닝값과 다름
 WEIGHT_PCT = 0.10        # 예시

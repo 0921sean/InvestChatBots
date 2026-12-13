@@ -232,7 +232,7 @@ def _run_buys(market, dry_run) -> list:
         bot = _BOT[strat]
         if strat == ts.MOMENTUM:
             stop = ts.momentum_stop(lows)
-            detail = f"MACD GC·RSI {ts.rsi(closes) or 0:.0f}·손절 {_pct(stop, price):+.0f}%"
+            detail = "MACD GC·RSI 조건 충족"          # 공개 사유 — 지표 값·손절 폭은 적지 않는다(#297)
         else:
             stop, detail = None, "평균회귀 하단복귀"
         if dry_run:
