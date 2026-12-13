@@ -1,4 +1,4 @@
-"""디스크 여유 감시(#295) — 임계 경계 · 하루 1회 캡 · 단계 전환 · 상황판 한 줄 · 워크데이 배선.
+"""디스크 여유 감시(#295) — 임계 경계 · 하루 1회 캡 · 단계 전환 · 상황판 한 줄 · 워크데이 배선 · 15분 워치독 잡 배선.
 
 디스크 여유와 오너 알림은 전부 목킹한다(실제 디스크 상태·실발송과 무관하게 같은 결과). DB는 일회용.
 """
@@ -211,3 +211,80 @@ def test_workday_survives_disk_check_failure(monkeypatch):
         raise RuntimeError("statvfs 실패")
     monkeypatch.setattr(ops, "check_disk_space", boom)
     assert aifund.run_workday() == {"rounds": 0}                  # 감시가 깨져도 워크데이는 계속
+
+
+# ── 15분 워치독 잡 배선(워크데이 밖 — 야간·주말) ─────────────
+def _watchdog_job(monkeypatch):
+    """start_scheduler()가 'watchdog'으로 등록하는 잡 함수와 트리거. 스케줄러는 띄우지 않는다(등록만 받아 적는다)."""
+    import sys, moat_bot, scheduler
+    jobs = {}
+
+    class Recorder:
+        def __init__(self, *a, **k):
+            pass
+
+        def add_job(self, fn, trigger=None, **k):
+            jobs[k.get("id")] = (fn, trigger)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(scheduler, "BackgroundScheduler", Recorder)
+    monkeypatch.setattr(moat_bot, "register_jobs", lambda s: None)        # 규칙 계좌 배선은 이 테스트 밖
+    monkeypatch.setitem(sys.modules, "reversal_bot", types.SimpleNamespace(register_jobs=lambda s: None))
+    scheduler.start_scheduler()
+    return jobs["watchdog"]
+
+
+def test_watchdog_job_checks_disk_around_the_clock(monkeypatch):
+    import ops
+    order = []
+    job, trigger = _watchdog_job(monkeypatch)
+    for name in ("check_disk_space", "beat", "watchdog"):
+        monkeypatch.setattr(ops, name, lambda name=name: order.append(name))
+    job()
+    assert order == ["check_disk_space", "beat", "watchdog"]      # 감시가 맨 앞 — 뒤의 DB 쓰기가 실패해도 알림은 나가 있다
+    when = {f.name: str(f) for f in trigger.fields}
+    assert (when["minute"], when["hour"], when["day_of_week"]) == ("*/15", "*", "*")   # 15분마다 · 매시 · 주말 포함
+
+
+def test_watchdog_job_alerts_off_hours_within_the_same_daily_cap(disk, monkeypatch):
+    # 워크데이가 안 도는 토요일에도 알린다. 캡은 워크데이 감시와 같은 카운터 — 잡이 하루 96번 돌아도 단계별 1회
+    import db
+    job, _ = _watchdog_job(monkeypatch)
+    disk.day, disk.free_mb = 19, 4 * GB                           # 2026-12-19(토)
+    for _ in range(4):
+        job()
+    assert len(disk.sent) == 1 and "경고" in disk.sent[0][0]
+    aifund._disk_watch()                                          # 같은 날 워크데이 쪽 감시가 돌아도 추가 알림 없음
+    assert len(disk.sent) == 1
+    assert db.count_daily_counter("disk_alert_warning", "2026-12-19") == 1
+    disk.free_mb = 1 * GB                                         # 밤사이 위험선 아래로 — 한 번 더
+    job(); job()
+    assert [("경고" in t, "위험" in t) for t, _ in disk.sent] == [(True, False), (False, True)]
+
+
+def test_watchdog_job_survives_disk_check_failure(monkeypatch):
+    import ops
+    ran = []
+    job, _ = _watchdog_job(monkeypatch)
+    def boom():
+        raise RuntimeError("statvfs 실패")
+    monkeypatch.setattr(ops, "check_disk_space", boom)
+    monkeypatch.setattr(ops, "beat", lambda: ran.append("beat"))
+    monkeypatch.setattr(ops, "watchdog", lambda: ran.append("watchdog"))
+    job()
+    assert ran == ["beat", "watchdog"]                            # 감시가 깨져도 하트비트·세이프모드 점검은 그대로 돈다
+
+
+def test_watchdog_job_alerts_before_heartbeat_write_fails(disk, monkeypatch):
+    # 디스크가 가득 차면 하트비트 기록(DB 쓰기)이 예외를 내 잡이 거기서 멈춘다 — 알림은 그 앞에서 이미 나가 있어야 한다
+    import ops
+    job, _ = _watchdog_job(monkeypatch)
+    def full():
+        raise OSError("database or disk is full")
+    monkeypatch.setattr(ops, "beat", full)
+    disk.free_mb = 100
+    with pytest.raises(OSError):
+        job()
+    assert len(disk.sent) == 1 and "위험" in disk.sent[0][0]
