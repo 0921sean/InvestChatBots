@@ -1,7 +1,7 @@
 """공개 API가 비공개 전략을 흘리지 않는지 — 회귀 테스트.
 
 배경: /api/agents가 strategy_private.py의 system 프롬프트 전문을 무인증으로
-서빙하고 있었다(볼밴 20·2 복귀진입, MACD GC + RSI 50, PEG<1 …).
+서빙하고 있었다(지표 기간·임계값, 밸류에이션 기준선 …).
 UI는 그 필드를 오너 모달에서만 쓰는데 payload는 전원에게 나갔다.
 /api/positions·/api/portfolio도 SELECT * 그대로라 strategy·stop_price가 나갔고,
 stop_price + opened_at + 공개 OHLC면 비공개 상수가 거래 한 건으로 역산된다.
