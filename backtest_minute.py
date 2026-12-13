@@ -29,8 +29,9 @@ def _mdd(equity):
     return mdd
 
 
-def _equity_curve(trades, init=1.0, weight=0.02):
-    """트레이드를 시간순으로 누적한 단순 자본곡선(비중 고정)."""
+def _equity_curve(trades, init=1.0, weight=None):
+    """트레이드를 시간순으로 누적한 단순 자본곡선(비중 고정). weight를 안 주면 규칙엔진의 종목당 비중."""
+    weight = bt.ts.WEIGHT_PCT if weight is None else weight
     eq, cur = [init], init
     for t in sorted(trades, key=lambda x: x.get("exit_date") or ""):
         cur *= (1 + weight * t["ret"])
@@ -45,7 +46,7 @@ def run(symbols, strategies, market="US", bench_sym="SPY", verbose=True):
         print(f"로드: {len(data)}/{len(symbols)}종목 (일봉 260일+ 보유분)", flush=True)
     if not data:
         return {}
-    # 시장 필터(SPY 200MA 위 날짜) — trend 전략에만 적용
+    # 시장 필터(시장이 장기선 위인 날짜) — trend 전략에만 적용
     market_ok = None
     bench = md.load_daily(bench_sym)
     if bench and len(bench["close"]) > 200:

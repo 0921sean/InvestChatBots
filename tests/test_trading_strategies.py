@@ -20,28 +20,40 @@ def test_rsi_all_down_is_0():
 
 
 # ── 진입 신호 ────────────────────────────────────────────────
+# RSI 선(중립선·과열선·지지 구간)은 비공개 값이다(#297) — 입력을 모듈 상수에서 만들어, 값이 무엇이든 같은 분기를 탄다.
+def _rsi(monkeypatch, *vals):
+    monkeypatch.setattr(ts, "rsi_series", lambda c, period=ts.RSI_PERIOD: list(vals))
+
+
 def test_momentum_entry_A_immediate(monkeypatch):
-    # A(정석): GC + 50≤RSI<70 → 즉시 매수
+    # A(정석): GC + RSI가 중립선 이상·과열선 미만 → 즉시 매수
     monkeypatch.setattr(ts, "macd_series", lambda c: ([-1.0, 0.5], [0.0, 0.0]))
-    monkeypatch.setattr(ts, "rsi_series", lambda c, period=ts.RSI_PERIOD: [60.0, 60.0])
+    mid = (ts.RSI_MOMENTUM_MIN + ts.RSI_OVERHEAT) / 2
+    _rsi(monkeypatch, mid, mid)
     assert ts.momentum_signal([0.0] * 40) == "A"
 
-def test_momentum_no_immediate_entry_when_rsi_below_50(monkeypatch):
-    # B 케이스 진입조건(RSI 50 상향돌파)이 아직 안 옴 → 즉시 매수 안 함
+def test_momentum_no_immediate_entry_when_rsi_below_neutral(monkeypatch):
+    # B 케이스 진입조건(RSI 중립선 상향돌파)이 아직 안 옴 → 즉시 매수 안 함
     monkeypatch.setattr(ts, "macd_series", lambda c: ([-1.0, 0.5], [0.0, 0.0]))
-    monkeypatch.setattr(ts, "rsi_series", lambda c, period=ts.RSI_PERIOD: [45.0, 45.0])
+    _rsi(monkeypatch, ts.RSI_MOMENTUM_MIN - 5, ts.RSI_MOMENTUM_MIN - 5)
     assert ts.momentum_entry([0.0] * 40) is False
 
+def test_momentum_no_entry_when_overheated(monkeypatch):
+    # GC가 떠도 RSI가 과열선 이상이면 A가 아니다(지지 구간 밖이라 C도 아님)
+    monkeypatch.setattr(ts, "macd_series", lambda c: ([-1.0, 0.5], [0.0, 0.0]))
+    _rsi(monkeypatch, ts.RSI_OVERHEAT + 1, ts.RSI_OVERHEAT + 1)
+    assert ts.momentum_signal([0.0] * 40) is None
+
 def test_momentum_entry_B_on_rsi_cross_up(monkeypatch):
-    # B(약함): 최근 GC + 정배열 유지 + RSI 50 상향돌파 캔들
+    # B(약함): 최근 GC + 정배열 유지 + RSI 중립선 상향돌파 캔들
     monkeypatch.setattr(ts, "macd_series", lambda c: ([-1.0, 0.2, 0.5], [0.0, 0.0, 0.0]))
-    monkeypatch.setattr(ts, "rsi_series", lambda c, period=ts.RSI_PERIOD: [48.0, 52.0])
+    _rsi(monkeypatch, ts.RSI_MOMENTUM_MIN - 2, ts.RSI_MOMENTUM_MIN + 2)
     assert ts.momentum_signal([0.0] * 40) == "B"
 
 def test_momentum_entry_C_on_pullback_support(monkeypatch):
-    # C(과열): 최근 GC + 정배열 + RSI 70 이력 후 50 부근 지지
+    # C(과열): 최근 GC + 정배열 + 과열 이력 후 지지 구간
     monkeypatch.setattr(ts, "macd_series", lambda c: ([-1.0, 0.2, 0.5], [0.0, 0.0, 0.0]))
-    monkeypatch.setattr(ts, "rsi_series", lambda c, period=ts.RSI_PERIOD: [75.0, 72.0, 50.0])
+    _rsi(monkeypatch, ts.RSI_OVERHEAT + 5, ts.RSI_OVERHEAT + 2, sum(ts.RSI_SUPPORT_BAND) / 2)
     assert ts.momentum_signal([0.0] * 40) == "C"
 
 def test_momentum_stop_and_target():

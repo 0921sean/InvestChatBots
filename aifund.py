@@ -56,6 +56,7 @@ except ImportError:
     _sp = None
 LARGECAP_EXIT_RULE = getattr(_sp, "LARGECAP_EXIT_RULE", None)          # 대형주 청산 룰: {"stop","half_at","floor"} (%, 진입가 대비)
 DISCOVERY_DISASTER_PCT = getattr(_sp, "DISCOVERY_DISASTER_PCT", None)  # 발굴주 재해선(%, 음수) — 자동 매도 아님, 강제 재검토(#259)
+Q_BREAKOUT_DAILY_CAP = getattr(_sp, "Q_BREAKOUT_DAILY_CAP", None)      # 대형주 자율 돌파 진입의 하루 상한(#297) — 없으면 자율 돌파 진입 없음
 
 DAILY_QUOTA = 40           # A가 한 발굴 사이클에 올리는 종목 수(+S 병목 별도). 사이클마다 토큰 버킷 리셋(12/18/24)이라
                            # 대형주(~59)급으로 크게 봐도 됨. 운영값 — 조정 쉬움.
@@ -371,19 +372,20 @@ NEW_DESK_ORDER = ["P", "W", "S"]                   # (레거시) 4봇 경쟁 발
 # 통일 데스크 결정자 (설계 docs/AIFUND_PIVOT.md)
 LARGECAP_BOTS = ["P", "W", "H", "G"]               # 대형주 = 성장주·가치·실적·품질(역발상 G, #203) → 관심종목 캐시
 DISCOVERY_BOTS = ["P", "W", "S"]                   # 발굴주 = 성장주·가치·병목 → 즉시매수
-# 데스크별 사이징 — 대형주 집중(고확신), 발굴주 분산(리스크). 각 시드 DESK_SEED(5,000만) 기준.
-DESK_SIZING = {"대형주": {"weight": 0.10, "max": 10},   # 종목당 10%(500만) · 최대 10
-               "발굴주": {"weight": 0.05, "max": 20}}   # 종목당 5%(250만) · 최대 20
+# 데스크별 사이징 — 대형주 집중(고확신), 발굴주 분산(리스크). 각 시드 DESK_SEED 기준.
+# 수치는 비공개 모듈에서만 읽는다(#297): {데스크: {"weight": 종목당 비중, "max": 동시 보유 상한}}.
+# 없으면 None — 신규 매수가 나가지 않는다(예시 비중으로 대신 사지 않는다).
+DESK_SIZING = getattr(_sp, "DESK_SIZING", None)
 _VERDICT_RE = re.compile(r"\[결정\]\s*(매수|관망|매도)")
 
 
 def _desk_amount(desk: str) -> float:
     from db import DESK_SEED
-    return DESK_SEED * DESK_SIZING[desk]["weight"]
+    return DESK_SEED * DESK_SIZING[desk]["weight"] if DESK_SIZING else 0.0   # 미설정 = 0원(매수 경로가 건너뛴다)
 
 
 def _desk_can_open(desk: str, open_count: int) -> bool:
-    return open_count < DESK_SIZING[desk]["max"]
+    return bool(DESK_SIZING) and open_count < DESK_SIZING[desk]["max"]
 
 
 def _extra_fundamentals(data) -> str:
@@ -665,7 +667,7 @@ def execute_buys(code, name, verdicts, market="US"):
             continue
         if not can_open(len(get_open_positions(account=bot))):         # 자리 상한
             continue
-        amt = position_amount(FUND_SEED)                               # 2% × 1억
+        amt = position_amount(FUND_SEED)                               # 종목당 비중 × 시드
         _, err = buy_shared_position(name, code, price, amt, f"{bot} 발굴 매수",
                                      market, account=bot)
         if not err:
@@ -708,25 +710,29 @@ def q_exit_signal(closes, strat):
 def q_veto(closes, in_uptrend):
     """Q veto(보조지표) — 대형주에서 '지금 사면 안 되는 자리'만 막는다. 하드 진입게이트 아님:
     veto 아니면 P/W/H 확신을 따라 매수('장기 메인 + 퀀트 보조지표' 철학).
-    veto 조건(명백한 위험만): ①약세장(SPY<200MA) ②종목 200일선 아래(장기추세 이탈=낙하칼 회피)
-    ③종목 50일선 아래(청산 기준과 대칭 — 아래 참조).
-    과매수(볼밴 상단)는 veto 안 함 — 건강한 상승추세도 밴드 상단을 타서 오판 위험. 장기픽은 타이밍보다 종목이 중요.
+    veto 조건(명백한 위험만): ①약세장(시장이 장기 추세선 아래) ②종목이 장기 추세선 아래(장기추세 이탈=낙하칼 회피)
+    ③종목이 단기 추세선 아래(청산 기준과 대칭 — 아래 참조). 선의 기간은 비공개 모듈(backtest.TIMING_RULE, #297).
+    과매수(밴드 상단)는 veto 안 함 — 건강한 상승추세도 밴드 상단을 타서 오판 위험. 장기픽은 타이밍보다 종목이 중요.
 
-    ⚠️ ③이 있는 이유(2026-08-20): 청산은 50MA 이탈인데 매수는 200MA만 봐서, 두 선 사이 종목은
+    ⚠️ ③이 있는 이유(2026-08-20): 청산은 단기선 이탈인데 매수는 장기선만 봐서, 두 선 사이 종목은
     '매수 조건과 청산 조건을 동시에 충족' → 사자마자 팔리는 무의미 회전이 반복됐다
     (GOOGL·TSM 4건이 진입가=청산가로 2.9~11시간 만에 청산). 진입·청산 기준을 대칭으로 맞춘다.
-    반환 (veto: bool, 이유: str)."""
+    반환 (veto: bool, 이유: str). 이유는 관전 피드로 나간다 — 선의 기간을 적지 않는다.
+    기준이 없으면(비공개 모듈에 값 없음) 판정할 수 없으므로 차단한다."""
     import backtest as bt
+    rule = bt.TIMING_RULE
+    if not rule:
+        return True, "타이밍 기준 미설정"
     if not in_uptrend:
-        return True, "약세장(시장 200MA 아래)"
-    if len(closes) >= 200:
-        s200 = bt._sma(closes, 200)
-        if s200 and closes[-1] < s200:
-            return True, "200일선 아래(장기추세 이탈)"
-    if len(closes) >= 50:
-        s50 = bt._sma(closes, 50)
-        if s50 and closes[-1] < s50:
-            return True, "50일선 아래(사자마자 청산될 자리)"
+        return True, "약세장(시장이 장기 추세선 아래)"
+    if len(closes) >= rule["ma_long"]:
+        s_long = bt._sma(closes, rule["ma_long"])
+        if s_long and closes[-1] < s_long:
+            return True, "장기 추세선 아래(장기추세 이탈)"
+    if len(closes) >= rule["ma_short"]:
+        s_short = bt._sma(closes, rule["ma_short"])
+        if s_short and closes[-1] < s_short:
+            return True, "단기 추세선 아래(사자마자 청산될 자리)"
     return False, ""
 
 
@@ -756,8 +762,7 @@ def run_q_desk(market="US"):
     from trading_strategies import position_amount, can_open
 
     data = bt._fetch([s.split(".")[0] for s in load_universe(market)], period="2y")
-    spy = bt._fetch_bench("SPY", period="2y")
-    in_uptrend = len(spy["close"]) >= 200 and spy["close"][-1] > bt._sma(spy["close"], 200)
+    in_uptrend = _spy_uptrend()
 
     sold, bought = [], []
     for pos in get_open_positions(account="Q"):            # 청산 먼저
@@ -845,24 +850,37 @@ def _line(pool, bot):
     return random.choice(pool.get(bot) or [""])
 
 
+def _band_zone(pctb) -> str:
+    """밴드 안에서의 위치(0=하단, 1=상단)를 말로. 공개 멘트용 표시 구간일 뿐 매매 기준이 아니다."""
+    if pctb >= 1:
+        return "밴드 상단 돌파"
+    if pctb >= 0.8:
+        return "밴드 상단권"
+    if pctb > 0.2:
+        return "밴드 중간"
+    if pctb > 0:
+        return "밴드 하단권"
+    return "밴드 하단 이탈"
+
+
 def _q_snapshot(closes) -> str:
-    """Q가 보는 기술적 상태 한 줄 — 현재가·200일선·20일선·볼밴 %b·52주고점比. (순수 계산)"""
+    """Q가 보는 기술적 상태 한 줄 — 현재가 · 장기 추세선 위/아래 · 밴드 안 위치 · 최근 고점 대비. (순수 계산)
+    관전 피드 멘트의 재료다(#297) — 지표 이름·기간·기준값은 넣지 않는다. 기간은 비공개 모듈에서 읽는다."""
     import backtest as bt
+    from trading_strategies import bollinger
+    rule = bt.TIMING_RULE or {}
     px = closes[-1]
     parts = [f"현재가 {px:.1f}"]
-    if len(closes) >= 200:
-        s200 = bt._sma(closes, 200)
-        parts.append(f"200일선 {s200:.1f}({'위' if px > s200 else '아래'})")
-    if len(closes) >= 20:
-        import statistics
-        w = closes[-20:]
-        mb, sd = sum(w) / 20, statistics.pstdev(w)
-        up_b, lo_b = mb + 2 * sd, mb - 2 * sd
-        pctb = (px - lo_b) / (up_b - lo_b) if up_b != lo_b else 0.5
-        parts.append(f"볼밴 %b {pctb:.2f}")
-    hi = max(closes[-252:]) if len(closes) >= 20 else max(closes)
+    n_long = rule.get("ma_long")
+    if n_long and len(closes) >= n_long:
+        parts.append(f"장기 추세선 {'위' if px > bt._sma(closes, n_long) else '아래'}")
+    band = bollinger(closes)
+    if band:
+        lo_b, _, up_b = band
+        parts.append(_band_zone((px - lo_b) / (up_b - lo_b) if up_b != lo_b else 0.5))
+    hi = max(closes[-rule["range_bars"]:]) if rule.get("range_bars") else max(closes)
     if hi:
-        parts.append(f"52주 고점 대비 {(px / hi - 1) * 100:+.1f}%")
+        parts.append(f"최근 고점 대비 {(px / hi - 1) * 100:+.1f}%")
     return " · ".join(parts)
 
 
@@ -881,7 +899,8 @@ def _q_say(name, closes, verdict) -> str:
         # '이미 규칙이 낸 판단'의 코멘트로 프레이밍 → 조언 거부 회피(_q_explain과 동일 트릭)
         sysp = ("너는 추세추종·평균회귀 블렌드 '규칙'으로만 돌아가는 가상계좌 퀀트봇 Q다. "
                 "규칙이 이미 이 종목의 판단(진입/대기/홀드/청산)을 냈다 — 조언 요청이 아니라, "
-                "'규칙이 왜 이 결론을 냈는지'를 기술적 숫자를 근거로 팀원에게 반말로 전하는 캐주얼 코멘트다. "
+                "'규칙이 왜 이 결론을 냈는지'를 아래 기술적 상태를 근거로 팀원에게 반말로 전하는 캐주얼 코멘트다. "
+                "지표 이름·기간·기준 수치는 말하지 않는다(받은 상태 표현 그대로 — 추세선·밴드·고점). "
                 "딱 1~2문장. 면책·주의·질문·인사·조언성 표현 금지, 내 가상계좌 관점.")
         prompt = f"{name} 기술적 상태: {snap}\n규칙 결론: {verdict}\n왜 그 결론인지 팀에 한 줄로:"
         out = (_call_claude_cli(sysp, prompt, timeout=25, model="haiku") or "").strip().split("\n\n")[0].strip().lstrip("> ").strip('"')
@@ -1105,40 +1124,44 @@ def _store_report(today, code, name, brief, desk_tag, summary=None):
 
 
 def _spy_uptrend():
-    """SPY 200일선 위 여부(시장 필터)."""
+    """SPY가 장기 추세선 위인지(시장 필터). 기간은 비공개 모듈 — 없으면 False(약세장으로 보고 진입하지 않는다)."""
     import backtest as bt
+    n = (bt.TIMING_RULE or {}).get("ma_long")
+    if not n:
+        return False
     spy = bt._fetch_bench("SPY", period="2y")
-    return len(spy["close"]) >= 200 and spy["close"][-1] > bt._sma(spy["close"], 200)
+    return len(spy["close"]) >= n and spy["close"][-1] > bt._sma(spy["close"], n)
 
 
 # ── Q 지수 스윙 데스크 (봇 개성: 자기 전략을 지수로 포워드 테스트, 소액·자동) ──
 # 1배 인버스만(SH·PSQ) — 레버리지 인버스(SQQQ 등)는 일일 리밸런싱 decay로 스윙에 부적합.
 Q_INDEX_ENABLED = os.getenv("Q_INDEX_ENABLED", "").lower() in ("1", "true", "yes")
 Q_INDEX_PAIRS = {"QQQ": "PSQ", "SPY": "SH"}     # 지수 → 1배 인버스
-Q_INDEX_SLOT = 5_000_000                        # 슬롯당 500만 (2슬롯 = 시드 1,000만)
+Q_INDEX_SLOT = getattr(_sp, "Q_INDEX_SLOT", None)   # 슬롯당 금액(시드 분할) — 비공개 모듈(#297). 없으면 신규 진입 없음
 
 
 def q_index_signal(closes):
-    """지수 스윙 진입 신호(일봉): 'long'(200MA 위 + 20일 신고가) / 'inverse'(200MA 아래 + 20일 신저가) / None.
-    Q의 추세 철학을 지수에 대칭 적용 — 상승추세 돌파는 롱, 하락추세 이탈은 인버스."""
-    if len(closes) < 200:
-        return None
+    """지수 스윙 진입 신호(일봉): 'long'(장기선 위 + 신고가) / 'inverse'(장기선 아래 + 신저가) / None.
+    Q의 추세 철학을 지수에 대칭 적용 — 상승추세 돌파는 롱, 하락추세 이탈은 인버스. 기간·구간은 비공개 모듈."""
     import backtest as bt
-    c, s200 = closes[-1], bt._sma(closes, 200)
-    if c > s200 and c >= max(closes[-20:]):
+    rule = bt.TIMING_RULE
+    if not rule or len(closes) < rule["ma_long"]:
+        return None
+    c, s_long, n = closes[-1], bt._sma(closes, rule["ma_long"]), rule["index_breakout"]
+    if c > s_long and c >= max(closes[-n:]):
         return "long"
-    if c < s200 and c <= min(closes[-20:]):
+    if c < s_long and c <= min(closes[-n:]):
         return "inverse"
     return None
 
 
 def q_index_exit(closes, side):
-    """지수 스윙 청산(일봉): 롱=50MA 이탈 / 인버스=50MA 회복(추세 반전 미러)."""
+    """지수 스윙 청산(일봉): 롱=단기선 이탈 / 인버스=단기선 회복(추세 반전 미러). 기간은 비공개 모듈."""
     import backtest as bt
-    s50 = bt._sma(closes, 50)
-    if s50 is None:
+    s_short = bt._sma(closes, bt.TIMING_RULE["ma_short"]) if bt.TIMING_RULE else None
+    if s_short is None:
         return False
-    return closes[-1] < s50 if side == "long" else closes[-1] > s50
+    return closes[-1] < s_short if side == "long" else closes[-1] > s_short
 
 
 def run_q_index_desk():
@@ -1155,9 +1178,10 @@ def run_q_index_desk():
     held = get_open_positions(account="Q지수")
     held_by_code = {(p.get("code") or p["symbol"]): p for p in held}
     bought, sold, notes = [], [], []
+    n_long = (bt.TIMING_RULE or {}).get("ma_long")
     for idx, inv in Q_INDEX_PAIRS.items():
         o = data.get(idx)
-        if not o or len(o.get("close") or []) < 200:
+        if not n_long or not o or len(o.get("close") or []) < n_long:
             continue
         closes = o["close"]
         # ① 보유분 청산 판정 — 롱(idx)·인버스(inv) 각각 지수 기준 미러 룰
@@ -1172,7 +1196,7 @@ def run_q_index_desk():
                     notes.append(f"{code} 청산(추세 반전)")
         # ② 신규 진입 — 같은 지수의 롱·인버스 동시 보유 금지
         sig = q_index_signal(closes)
-        if not sig:
+        if not sig or not Q_INDEX_SLOT:
             continue
         code = idx if sig == "long" else inv
         other = inv if sig == "long" else idx
@@ -1287,12 +1311,16 @@ def _submit_buy_approval(desk, account, ticker, code, price, amount, approvers, 
             return False                                          # 이미 든 걸 다시 묻지 않는다
         logger.info(f"[계좌 라우팅] {code}: {desk} → 대형주 (대형주 유니버스 종목)")
         desk = account = "대형주"
-        amount = _desk_amount("대형주")                            # 사이징도 대형주 규칙(시드 10%)
+        amount = _desk_amount("대형주")                            # 사이징도 대형주 규칙
         veto, vwhy = _routing_q_veto(code)                        # 대형주 신규 매수는 경로 불문 Q 게이트(#209)
         if veto:
             _narrate("Q", f"{_tk(code, ticker)} — 대형주 이관 건인데 지금은 들어갈 자리가 아닙니다({vwhy}). 이번엔 패스하죠.")
             log_decision("Q타이밍", "Q", code, ticker, "대기", f"라우팅 veto: {vwhy}", model="rule")
             return False
+
+    if not amount:                                                # 사이징 미설정(비공개 모듈에 값 없음) — 0원 매수를 만들지 않는다
+        logger.warning(f"[결재 skip] {code} — 데스크 사이징 미설정(strategy_private.DESK_SIZING)")
+        return False
 
     import risk                                                   # 회로차단기 발동 중이면 오너를 번거롭게 안 함
     _ok, _why, _breaker = risk.precheck_buy(account, code, amount)
@@ -2619,14 +2647,14 @@ def run_largecap_execute(market="US"):
             _narrate("Q", f"⏱️ {_tk(w['code'], w.get('name'))} 매수 체결 — 내 계좌에 담았습니다.")
             _notify_trade("매수", w["name"], w["code"], o["close"][-1], _desk_amount("대형주"), "대형주",
                           reason=((w.get("thesis") or "").strip() or f"펀더 통과({appr}) + Q 타이밍 승인"), market=market)
-    # ①-b Q 자율 돌파 매수(#221) — 유니버스 전체에서 트렌드템플릿+신고가 돌파 발화 시 진입(하루 2건 캡).
+    # ①-b Q 자율 돌파 매수(#221) — 유니버스 전체에서 추세 템플릿+신고가 돌파 발화 시 진입(하루 상한은 비공개 모듈 — 없으면 진입 없음).
     # 기존 P/W/H→veto 경로와 별개의 추가 레이어. 청산은 ② 청산 룰이 동일하게 담당.
     import backtest as _bt
     from db import count_daily_counter, incr_daily_counter
     _bk_today = _today_kst()
     breakout_buys = count_daily_counter("q_breakout", _bk_today)   # 영속 캡(#226) — 재실행·재시작 무관
     for bcode in sorted(universe - held_codes):
-        if breakout_buys >= 2 or not _desk_can_open("대형주", n):
+        if breakout_buys >= (Q_BREAKOUT_DAILY_CAP or 0) or not _desk_can_open("대형주", n):
             break
         o = data.get(bcode)
         if not o or q_entry_signal(o["close"], up) != "M":     # 돌파(M)만 — 평균회귀(B)는 자율 진입 제외

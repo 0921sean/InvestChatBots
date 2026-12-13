@@ -60,7 +60,7 @@ def test_discovery_bot_finding_largecap_routes_to_largecap(largecap):
 
 
 def test_routed_buy_uses_largecap_sizing(largecap):
-    """금액도 대형주 규칙(시드 10%)으로 바뀐다 — 발굴주 250만이 아니라."""
+    """금액도 대형주 규칙으로 바뀐다 — 넘겨받은 발굴주 금액이 아니라."""
     aifund._submit_buy_approval("발굴주", "발굴주", "MEGACO", "MEGACO", 100.0,
                                 2_500_000, ["S"], "US", reason="x")
     assert _pending("MEGACO")["amount"] == aifund._desk_amount("대형주")
@@ -100,7 +100,7 @@ def test_holding_in_other_account_does_not_block(largecap):
 
 def test_routed_buy_blocked_by_q_veto(largecap, monkeypatch):
     """라우팅 매수도 Q 게이트(#209) — veto면 상신/체결 없음."""
-    monkeypatch.setattr(aifund, "_routing_q_veto", lambda code: (True, "50일선 아래(사자마자 청산될 자리)"))
+    monkeypatch.setattr(aifund, "_routing_q_veto", lambda code: (True, "단기 추세선 아래(사자마자 청산될 자리)"))
     ok = aifund._submit_buy_approval("발굴주", "발굴주", "BIGCO", "BIGCO", 100.0,
                                      2_500_000, ["S"], "US", reason="병목")
     assert ok is False

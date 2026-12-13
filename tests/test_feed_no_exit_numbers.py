@@ -8,7 +8,10 @@
 (그 순간의 수익률이 곧 선의 근삿값이다). 평소 홀드 문장의 현재 수익률은 계좌 패널에 이미 공개된 사실이라 남는다.
 
 과거 기록(#293): 위 변경 전에 쌓인 피드·사유는 DB에 옛 문구 그대로 있다. DB는 건드리지 않고 공개 응답으로
-나가는 순간에만 가린다(public_mask) — 파일 끝의 '과거 기록' 묶음이 옛 문구를 DB에 심고 공개 응답을 확인한다."""
+나가는 순간에만 가린다(public_mask) — '과거 기록' 묶음이 옛 문구를 DB에 심고 공개 응답을 확인한다.
+
+2차(#297): 진입 지표 기준(이동평균 기간·밴드·고저 범위 구간·배수) · 사이징 · 하루 상한 — 파일 뒤쪽 '2차' 묶음.
+같은 방식으로 시험값을 주입해 지금 문구와 과거 기록의 공개 응답을 본다."""
 import re
 
 import pytest
@@ -437,3 +440,435 @@ def test_past_records_are_masked_in_public_responses_only(tmp_path, monkeypatch,
             assert marker in out[name], (name, marker)
 
     assert stored() == before                                                    # DB 원문은 한 글자도 바뀌지 않았다
+
+
+# ════════════ 2차(#297): 진입 지표 기준 · 사이징 · 하루 상한 ════════════
+# 같은 방식이다 — 실제와 무관한 '눈에 띄는' 시험값을 주입하고, 그 값이 어떤 표기로도 공개 출력에 없음을 본다.
+# 타이밍 담당의 멘트는 모델이 '상태 한 줄 요약'을 받아 쓴다. 모델의 답은 여기서 확인할 수 없으므로
+# 모델에게 가는 글(프롬프트)에 기준이 없음을 본다 — 받지 않은 것은 되뇔 수 없다(재해선 재검토와 같은 논리).
+TIMING = {"ma_short": 43, "ma_mid": 131, "ma_long": 187, "slope_bars": 17, "range_bars": 233,
+          "above_low": 1.37, "near_high": 0.71, "index_breakout": 13}
+SIZING = {"대형주": {"weight": 0.0837, "max": 17}, "발굴주": {"weight": 0.0419, "max": 23}}
+DAILY_CAP = 19
+INDICATOR_WORDS = re.compile(r"일선|이동평균|이평|MA\b|볼밴|볼린저|%b|\d+\s?주\s?(?:고점|저점|신고가)")   # 타이밍 담당의 지금 문구에 없어야 하는 말
+
+
+def _weeks(bars):
+    return round(bars / 5)                      # 옛 문구는 고저 범위 구간을 주 단위로 적었다
+
+
+def _entry_leak_re(timing, sizing=None, cap=None, rsi=()):
+    """진입 기준이 글에 찍힌 표기.
+    기간 — 숫자 뒤의 단위·지표 낱말(일·일선·봉·MA…)과 지표 낱말 뒤의 숫자, 범위 구간의 주 환산.
+    배수 — 퍼센트 환산과 소수 그대로. 비중 — 퍼센트. 상한 — 'N종목'·'N건'. 임계값 — 지표 이름 옆의 숫자."""
+    import trading_strategies as ts
+    periods = {timing[k] for k in ("ma_short", "ma_mid", "ma_long", "slope_bars", "range_bars", "index_breakout")}
+    periods.add(ts.BB_PERIOD)
+    alts = []
+    for n in sorted(periods):
+        alts += [rf"(?<![\d.,]){n}\s?(?:일|거래일|봉|MA|SMA|EMA|-?day)", rf"(?:MA|SMA|EMA|이동평균|이평)\s?\(?{n}(?![\d.])"]
+    alts.append(rf"(?<![\d.,]){_weeks(timing['range_bars'])}\s?주")
+    alts.append(rf"(?<![\d.,]){ts.BB_PERIOD}\s?[·/,]\s?{ts.BB_STD:g}(?![\d.])|(?<![\d.,]){ts.BB_STD:g}\s?(?:σ|시그마|표준편차)")
+    ratios = (timing["above_low"], timing["near_high"])
+    alts.append("|".join(rf"(?<![\d.,]){re.escape(f'{r:g}')}(?![\d.])" for r in ratios))
+    pcts = {round(abs(r - 1) * 100, 4) for r in ratios} | {round(r * 100, 4) for r in ratios if r < 1}
+    for w in (d["weight"] for d in (sizing or {}).values()):
+        pcts.add(round(w * 100, 4))
+    alts.append("|".join(rf"(?<![\d.,]){re.escape(f)}\s?(?:%|퍼센트|프로)" for p in sorted(pcts) for f in {f"{p:g}", f"{p:.1f}"}))
+    for m in sorted({d["max"] for d in (sizing or {}).values()}):
+        alts.append(rf"(?<![\d.,]){m}\s?(?:종목|개 종목|자리|슬롯)")
+    if cap:
+        alts.append(rf"(?<![\d.,]){cap}\s?건")
+    for v in rsi:
+        alts.append(rf"RSI[가-힣\s(]{{0,4}}{v:g}(?![\d.])")
+    return re.compile("|".join(alts))
+
+
+def _rsi_lines():
+    import trading_strategies as ts
+    return (ts.RSI_MOMENTUM_MIN, ts.RSI_OVERHEAT, *ts.RSI_SUPPORT_BAND)
+
+
+ENTRY_LEAK = _entry_leak_re(TIMING, SIZING, DAILY_CAP)
+
+
+@pytest.fixture
+def entry_values(monkeypatch):
+    import backtest
+    monkeypatch.setattr(backtest, "TIMING_RULE", TIMING)
+    monkeypatch.setattr(aifund, "DESK_SIZING", SIZING)
+    monkeypatch.setattr(aifund, "Q_BREAKOUT_DAILY_CAP", DAILY_CAP)
+
+
+def test_entry_leak_detector_catches_every_notation():
+    # 탐지기 자체 점검 — 옛 문구의 표기들을 전부 잡고, 값이 같아 보일 뿐인 가격·수익률은 건드리지 않는다
+    import trading_strategies as ts
+    n, w = TIMING["ma_long"], _weeks(TIMING["range_bars"])
+    for bad in (f"{n}일선 171.4(위)", f"시장 {n}MA 아래", f"{TIMING['ma_short']}일선 아래", f"MA{TIMING['ma_mid']}", f"{n} 일 이동평균",
+                f"{w}주 고점 대비 -3.1%", f"{TIMING['index_breakout']}일 신고가", f"{TIMING['range_bars']}봉", "저점 대비 +37%", "고점 29% 이내",
+                "저점의 1.37배", "종목당 8.37%", "비중 4.2%", "최대 17종목", "하루 19건 캡", f"볼밴 {ts.BB_PERIOD}·{ts.BB_STD:g}",
+                f"{ts.BB_STD:g}σ"):
+        assert ENTRY_LEAK.search(bad), bad
+    for ok in (f"현재가 {n}.3", f"최근 고점 대비 -{TIMING['ma_short']}.7%", "+18.7%", f"{n},000원", "장기 추세선 위", "밴드 상단권",
+               "2026년 12월", "3건", "매출 +115%"):
+        assert not ENTRY_LEAK.search(ok), ok
+    assert _entry_leak_re(TIMING, rsi=(61.5,)).search("RSI도 61.5 밑으로") and not ENTRY_LEAK.search("RSI도 61.5 밑으로")
+
+
+def _closes(kind, n=320):
+    """모양이 정해진 종가열 — 선·밴드의 경계에서 멀리 떨어진 자리만 쓴다(옛 문구는 소수 둘째 자리까지만 남아 있다)."""
+    base = {"up": [100 + 0.5 * i for i in range(n)],                    # 장기선 위 · 밴드 상단권
+            "down": [400 - 0.9 * i for i in range(n)],                  # 장기선 아래 · 밴드 하단권
+            "flat": [200 + (3 if i % 2 else -3) for i in range(n)]}     # 밴드 중간
+    if kind in base:
+        return base[kind]
+    if kind == "spike":                                                 # 마지막 봉 급등 → 밴드 상단 돌파
+        return base["flat"][:-1] + [260.0]
+    if kind == "plunge":                                                # 마지막 봉 급락 → 밴드 하단 이탈
+        return base["flat"][:-1] + [140.0]
+    if kind == "dip":                                                   # 장기선 위 · 단기선 아래(두 선 사이)
+        return base["up"][:-6] + [base["up"][-7] - 14 - i for i in range(6)]
+    return base["up"][:30]                                              # "new": 이력이 짧아 선이 없다
+
+
+ALL_SHAPES = ("up", "down", "flat", "spike", "plunge", "dip", "new")
+
+
+def test_timing_status_line_states_no_indicator_params(entry_values):
+    zones = set()
+    for kind in ALL_SHAPES:
+        snap = aifund._q_snapshot(_closes(kind))
+        assert not ENTRY_LEAK.search(snap) and not INDICATOR_WORDS.search(snap), snap
+        rest = re.sub(r"현재가 [\d.]+|최근 고점 대비 [+\-][\d.]+%", "", snap)        # 숫자는 현재가와 고점 대비 수익률뿐(공개된 사실)
+        assert not re.search(r"\d", rest), snap
+        assert ("장기 추세선" in snap) == (kind != "new")
+        zones.add(next(p for p in snap.split(" · ") if p.startswith("밴드")))
+    assert zones == {"밴드 상단 돌파", "밴드 상단권", "밴드 중간", "밴드 하단권", "밴드 하단 이탈"}      # 다섯 자리를 전부 지났다
+
+
+def test_timing_comment_gives_the_model_nothing_to_repeat(entry_values, monkeypatch):
+    # 멘트는 모델이 쓴다 — 모델이 받는 글에 기간·기준값·지표 이름이 없어야 답에도 없다. 답이 비면 규칙 문구(폴백)가 나간다
+    import agents
+    seen = []
+    reply = {"text": ""}
+    monkeypatch.setattr(agents, "_call_claude_cli",
+                        lambda system, prompt, **k: (seen.append(system + "\n" + prompt), reply["text"])[1])
+    said = [aifund._q_say("NVDA (엔비디아)", _closes(kind), verdict)
+            for kind in ALL_SHAPES for verdict in ("진입", "대기", "홀드", "청산")]
+    assert len(seen) == len(said) == 28 and all(s.startswith("NVDA (엔비디아) — 현재가 ") for s in said)
+    for text in seen + said:
+        assert not ENTRY_LEAK.search(text), text
+    for text in said:
+        assert not INDICATOR_WORDS.search(text), text
+    assert "지표 이름·기간·기준 수치는 말하지 않는다" in seen[0]                  # 모델에게 주는 지시
+    reply["text"] = "추세는 살아 있는데 밴드 상단권이라 한 박자 쉬어 간다."
+    assert aifund._q_say("NVDA (엔비디아)", _closes("up"), "대기") == "NVDA (엔비디아) — " + reply["text"]
+
+
+def test_timing_block_reasons_name_no_period(entry_values, monkeypatch):
+    # 매수 차단 사유 — 대형주 이관 건의 피드 멘트에 그대로 붙는다
+    import backtest
+    why = {(kind, up): aifund.q_veto(_closes(kind), up) for kind, up in
+           (("up", True), ("down", True), ("dip", True), ("up", False), ("new", True))}
+    assert why[("up", True)] == (False, "") == why[("new", True)]
+    assert why[("down", True)][1].startswith("장기 추세선 아래")
+    assert why[("dip", True)][1].startswith("단기 추세선 아래")
+    assert why[("up", False)][1].startswith("약세장")
+    for veto, reason in why.values():
+        assert not re.search(r"\d|%", reason) and not INDICATOR_WORDS.search(reason), reason
+
+    feed = []
+    monkeypatch.setattr(aifund, "_largecap_universe", lambda: {"BIGCO"})
+    monkeypatch.setattr(aifund, "_narrate", lambda bot, c, **k: feed.append(c))
+    monkeypatch.setattr(aifund, "log_decision", lambda *a, **k: feed.append(a[5]))
+    monkeypatch.setattr(aifund, "_spy_uptrend", lambda: True)
+    monkeypatch.setattr(aifund, "stock_name", lambda c: c)
+    monkeypatch.setattr(backtest, "_fetch", lambda codes, period="2y": {"BIGCO": {"close": _closes("dip")}})
+    assert aifund._submit_buy_approval("발굴주", "발굴주", "BIGCO", "BIGCO", 100.0, 1_000_000, ["S"], "US", reason="병목") is False
+    assert len(feed) == 2 and "단기 추세선 아래" in feed[0]
+    for text in feed:
+        assert not re.search(r"\d|%", text) and not INDICATOR_WORDS.search(text), text
+
+
+def test_timing_entry_check_end_to_end_states_no_entry_params(entry_values, monkeypatch):
+    # 대형주 집행 한 바퀴 — 관심종목 둘(진입 자리 / 차단 자리)의 피드·판단 기록·결재 사유·모델 프롬프트 전부
+    import agents
+    import backtest
+    import db
+    pos = {"id": 9, "code": "AAPL", "symbol": "애플", "entry_price": 100.0, "half_exited": 0}
+    out = _execute_setup(monkeypatch, pos, 110.0)
+    watch = [{"code": "UPCO", "name": "UPCO", "approved_by": "P", "thesis": ""},
+             {"code": "DNCO", "name": "DNCO", "approved_by": "W", "thesis": ""}]
+    monkeypatch.setattr(db, "get_watchlist", lambda status="watching": watch)
+    monkeypatch.setattr(backtest, "_fetch", lambda codes, period="2y": {
+        "AAPL": {"close": [1, 110.0]}, "UPCO": {"close": _closes("up")}, "DNCO": {"close": _closes("down")}})
+    monkeypatch.setattr(aifund, "_largecap_universe", lambda: [])
+    monkeypatch.setattr(aifund, "BUY_APPROVAL_REQUIRED", True)
+    monkeypatch.setattr(aifund, "stock_name", lambda c: c)
+    monkeypatch.setattr(aifund, "_report_summary", lambda code: "")
+    prompts, logged, approvals = [], [], []
+    monkeypatch.setattr(agents, "_call_claude_cli", lambda system, prompt, **k: (prompts.append(system + "\n" + prompt), "")[1])
+    monkeypatch.setattr(aifund, "log_decision", lambda *a, **k: logged.append((a[2], a[4], a[5], k.get("packet") or "")))
+    monkeypatch.setattr(aifund, "_submit_buy_approval", lambda *a, **k: approvals.append((a, k)) or True)
+    aifund.run_largecap_execute()
+
+    verdicts = {code: (verdict, packet) for code, verdict, _, packet in logged if code in ("UPCO", "DNCO")}
+    assert verdicts["UPCO"] == ("진입", "") and verdicts["DNCO"][0] == "대기"
+    assert verdicts["DNCO"][1].startswith("장기 추세선 아래")
+    (a, k), = approvals                                                        # 진입 자리만 결재로 올라간다
+    assert a[3] == "UPCO" and a[5] == aifund.DESK_SIZING["대형주"]["weight"] * db.DESK_SEED
+    texts = out["feed"] + prompts + [t for row in logged for t in row[2:]] + [k["reason"], k["q_comment"]]
+    assert len(prompts) == 2 and any("UPCO" in t and "장기 추세선 위" in t for t in out["feed"])
+    for text in texts:
+        assert not ENTRY_LEAK.search(text), text
+        assert not INDICATOR_WORDS.search(text), text
+
+
+def _v1_lines(monkeypatch):
+    """은퇴 경로의 지금 문구 — 규칙봇 투표 멘트(진입·이탈·평균회귀)와 규칙엔진 매수 한 줄."""
+    import orchestrator
+    import trading_engine as te
+    import trading_strategies as ts
+    ohlc = ([1.0] * 40, [1.0] * 40, 1.0)
+    with monkeypatch.context() as mp:
+        mp.setattr(ts, "momentum_signal", lambda c: "B")
+        mp.setattr(ts, "momentum_exit", lambda c: True)
+        mp.setattr(ts, "meanrev_entry", lambda c: True)
+        mp.setattr(ts, "meanrev_exit", lambda c: True)
+        mp.setattr(ts, "rsi", lambda c, period=ts.RSI_PERIOD: 61.5)
+        lines = {"entry": orchestrator._rule_bot_message("차트천재", ohlc, "buy")[0],
+                 "exit": orchestrator._rule_bot_message("차트천재", ohlc, "sell")[0],
+                 "band-entry": orchestrator._rule_bot_message("역추세봇", ohlc, "buy")[0],
+                 "band-exit": orchestrator._rule_bot_message("역추세봇", ohlc, "sell")[0]}
+        mp.setattr(te, "get_open_positions", lambda **k: [])
+        mp.setattr(te, "load_universe", lambda market: ["MOMO", "BAND"])
+        mp.setattr(te, "get_shared_portfolio", lambda account: {"balance": 10**9})
+        mp.setattr(te, "_fetch_ohlc", lambda universe: {"MOMO": "m", "BAND": "b"})
+        mp.setattr(te, "_signal_exec", lambda e, today: ([100.0] * 40, [93.0] * 40, 100.0))
+        mp.setattr(te, "display_name", lambda code, mkt: code)
+        mp.setattr(ts, "scan_entries", lambda closes: [ts.MOMENTUM] if scanned.append(1) or len(scanned) == 1 else [ts.MEANREV])
+        scanned = []
+        buys = te._run_buys("US", dry_run=True)
+    lines["engine"], lines["engine-band"] = buys[0][1], buys[1][1]
+    return lines
+
+
+def test_v1_rule_bot_lines_state_no_indicator_values(monkeypatch):
+    lines = _v1_lines(monkeypatch)
+    assert lines["engine"].startswith("MOMO 매수(DRY) — ") and lines["engine-band"].startswith("BAND 매수(DRY) — ")
+    leak = _entry_leak_re(TIMING, rsi=(61.5, *_rsi_lines()))
+    for text in lines.values():
+        assert not re.search(r"\d|%", text), text                              # 지표 값·분기 기호·손절 폭 — 숫자가 아예 없다
+        assert not leak.search(text) and not re.search(r"[A-Z]형", text), text
+
+
+# ── 2차 과거 기록: 공개 응답에서만 가린다 ────────────────────────────
+# 아래 옛 문구 틀은 그때 코드 그대로다 — 수치 자리만 변수. 모델이 풀어 쓴 문장은 운영 기록에서 본 형태를 옮겼다.
+def _old_status(closes, timing):
+    """타이밍 담당의 옛 상태 한 줄 요약(관전 피드 폴백 문구 · 모델 프롬프트의 재료)."""
+    import statistics
+    import backtest
+    import trading_strategies as ts
+    px = closes[-1]
+    parts = [f"현재가 {px:.1f}"]
+    n = timing["ma_long"]
+    if len(closes) >= n:
+        line = backtest._sma(closes, n)
+        parts.append(f"{n}일선 {line:.1f}({'위' if px > line else '아래'})")
+    if len(closes) >= ts.BB_PERIOD:
+        w = closes[-ts.BB_PERIOD:]
+        mb, sd = sum(w) / ts.BB_PERIOD, statistics.pstdev(w)
+        up_b, lo_b = mb + ts.BB_STD * sd, mb - ts.BB_STD * sd
+        parts.append(f"볼밴 %b {(px - lo_b) / (up_b - lo_b) if up_b != lo_b else 0.5:.2f}")
+    hi = max(closes[-timing["range_bars"]:])
+    parts.append(f"{_weeks(timing['range_bars'])}주 고점 대비 {(px / hi - 1) * 100:+.1f}%")
+    return " · ".join(parts)
+
+
+def _old_free_sentences(timing):
+    """모델이 옛 요약을 받아 풀어 쓴 문장들 → 가린 뒤의 문장."""
+    n, w = timing["ma_long"], _weeks(timing["range_bars"])
+    return [
+        (f"NVDA (NVIDIA Corporation) — NVDA가 156.1로 {n}일선 171.4 아래에 있어서 추세 쪽 신호는 꺼져 있어.",
+         "NVDA (NVIDIA Corporation) — NVDA가 156.1로 장기 추세선 아래에 있어서 추세 쪽 신호는 꺼져 있어."),
+        (f"VRT는 {n}일선(171.4) 아래에 있고 볼밴 %b도 0.03이라 하단에 붙어 있어.",
+         "VRT는 장기 추세선 아래에 있고 밴드 위치도 0.03이라 하단에 붙어 있어."),
+        (f"LITE — {n}일선 위에서 추세는 살아있는데 볼밴 상단(201.5)에 붙어있고 {w}주 고점 대비 -3.1%라 대기야.",
+         "LITE — 장기 추세선 위에서 추세는 살아있는데 밴드 상단(201.5)에 붙어있고 최근 고점 대비 -3.1%라 대기야."),
+        (f"TSM — 추세 유지({n}일선 위)에 %b 0.63으로 무난한 수준이고 {w}주 고점에서 -5.6% 내려온 자리.",
+         "TSM — 추세 유지(장기 추세선 위)에 밴드 위치 0.63으로 무난한 수준이고 최근 고점에서 -5.6% 내려온 자리."),
+        (f"NOW — {n}일선 12.5% 위라 과열 쪽이야.", "NOW — 장기 추세선 12.5% 위라 과열 쪽이야."),       # 선의 값이 아닌 숫자는 남는다
+    ]
+
+
+@pytest.mark.parametrize("kind", ALL_SHAPES)
+def test_past_timing_status_reads_like_todays(entry_values, kind):
+    # 옛 폴백 문구를 가린 결과 = 지금 코드가 같은 종가열로 찍는 문구(글자 단위)
+    import public_mask
+    closes = _closes(kind)
+    old = f"NVDA (엔비디아) — {_old_status(closes, TIMING)}. 아직 진입 자리가 아니라 지켜봅니다."
+    assert ENTRY_LEAK.search(old) and INDICATOR_WORDS.search(old)
+    masked = public_mask.mask_timing_terms(old)
+    assert masked == f"NVDA (엔비디아) — {aifund._q_snapshot(closes)}. 아직 진입 자리가 아니라 지켜봅니다."
+    assert public_mask.mask_timing_terms(masked) == masked                    # 지금 문구는 그대로 지나간다
+
+
+def test_past_timing_sentences_are_reworded_for_that_desk_only():
+    import public_mask
+    for old, new in _old_free_sentences(TIMING):
+        assert ENTRY_LEAK.search(old), old
+        rows = public_mask.mask_rows([{"agent_name": "Q", "content": old, "summary": old},
+                                      {"agent_name": "P", "content": old, "summary": None},
+                                      {"content": old}], ("content", "summary"))
+        assert rows[0] == {"agent_name": "Q", "content": new, "summary": new}
+        assert not ENTRY_LEAK.search(new) and not INDICATOR_WORDS.search(new), new
+        assert rows[1]["content"] == old and rows[2]["content"] == old        # 다른 담당·담당 없는 행(포지션 사유)은 그대로
+    for text in ("52주 최고가 근처에서 실적이 받쳐 주는 구간", "3주 연속 상승, 매출 +115%", "밴드 상단권", ""):
+        assert public_mask.mask_exit_numbers(text) == text                    # 모든 행에 걸리는 규칙은 일반 재무 표현을 건드리지 않는다
+    assert public_mask.mask_timing_terms(None) is None
+
+
+def _old_v1_lines(rsi_now, rsi_line, stop_pct):
+    """은퇴 경로의 옛 문구 — 규칙봇 투표 멘트 · 규칙엔진 매수 한 줄(피드와 매수 사유)."""
+    return {"entry": f"차트 딱 보니까 MACD 골든크로스 떴고 RSI도 {rsi_now:.0f}이라 B형 진입 자리야 — 타이밍 좋아, 나는 매수.\n[결정] 매수",
+            "exit": f"MACD 데드크로스에 RSI도 {rsi_line:.0f} 밑으로 빠졌어 — 추세 꺾인 거라 나는 매도 관점이야.\n[결정] 매도",
+            "band-entry": "볼린저 하단 찍고 다시 올라오는 게 확인됐어 — 과매도 반등 자리라 나는 매수 관점이야.\n[결정] 매수",
+            "band-exit": "볼린저 중심선 회복했거나 하단 다시 이탈했어 — 청산 신호라 나는 매도 관점이야.\n[결정] 매도",
+            "engine": f"MOMO 매수(DRY) — MACD GC·RSI {rsi_now:.0f}·손절 {stop_pct:+.0f}%",
+            "engine-band": "BAND 매수(DRY) — 볼린저 하단복귀"}
+
+
+def test_past_v1_rule_lines_read_like_todays(monkeypatch):
+    import public_mask
+    import trading_strategies as ts
+    today = _v1_lines(monkeypatch)
+    old = _old_v1_lines(61.5, ts.RSI_MOMENTUM_MIN, -7.0)
+    assert set(old) == set(today)
+    for key, text in old.items():
+        assert public_mask.mask_exit_numbers(text) == today[key], key
+        assert public_mask.mask_exit_numbers(today[key]) == today[key]
+    assert public_mask.mask_exit_numbers("• 차트천재: " + old["exit"]) == "• 차트천재: " + today["exit"]     # 매수·매도 사유에 인용된 꼴
+
+
+@pytest.fixture(params=["sample", "private"])
+def entry_lines(request, monkeypatch):
+    """타이밍 지표 기준. 'private'은 운영 Mac에만 있는 비공개 모듈의 실제 기준을 실행 중에만 읽는다 —
+    값은 이 파일 어디에도 적지 않는다. 모듈이 없거나 기준이 없으면(CI·워크트리) 건너뛴다."""
+    import backtest
+    if request.param == "sample":
+        timing = TIMING
+    else:
+        timing = getattr(pytest.importorskip("strategy_private"), "TIMING_RULE", None)
+        if not timing:
+            pytest.skip("비공개 모듈에 타이밍 기준이 없다")
+    monkeypatch.setattr(backtest, "TIMING_RULE", timing)
+    return timing
+
+
+def test_past_entry_records_are_masked_in_public_responses_only(tmp_path, monkeypatch, entry_lines):
+    """옛 문구에 기준값을 넣어 DB에 심고 공개 응답을 본다 — 기준은 어디에도 없고, DB 원문은 그대로다."""
+    import json
+    import db
+    import trading_strategies as ts
+    from fastapi import Response
+    timing = entry_lines
+    rsi_now = next(v for v in (61, 63, 59) if v not in _rsi_lines())      # 그날의 지표 값(선과 겹치지 않는 값)
+    leak = _entry_leak_re(timing, rsi=(rsi_now, *_rsi_lines()))
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "past2.db"))
+    db.init_db()                                   # main import가 cycle_state를 읽는다 — 스키마 먼저
+    import main
+    monkeypatch.setattr(main, "_ensure_prices", lambda positions: None)   # 시세 조회(네트워크) 차단
+    monkeypatch.setattr(main, "_price_cache", {})
+    db.ensure_desk_accounts()
+
+    # 관전 피드 — 타이밍 담당의 옛 폴백 문구(종가열 모양마다) + 모델이 풀어 쓴 문장 / 같은 낱말을 쓴 다른 담당의 글
+    for kind in ALL_SHAPES:
+        db.save_message(None, "Q", "rule", f"{kind.upper()}X — {_old_status(_closes(kind), timing)}. 아직 진입 자리가 아니라 지켜봅니다.", desk="fund")
+    free = _old_free_sentences(timing)
+    for old, _ in free:
+        db.save_message(None, "Q", "rule", old, desk="fund")
+    theirs = f"실적 발표 뒤 {_weeks(timing['range_bars'])}주 고점 대비 -8.0% — {timing['ma_long']}일선 위에서 버티는지 봅니다."
+    db.save_message(None, "P", "sonnet", theirs, desk="fund")
+    # v1 피드 — 규칙봇 투표 멘트 · 규칙엔진 매수 한 줄
+    v1 = _old_v1_lines(rsi_now, ts.RSI_MOMENTUM_MIN, -7.0)
+    rid = db.create_round("stock-analysis")
+    for key in ("entry", "exit", "band-entry", "band-exit"):
+        db.save_message(rid, "차트천재" if "band" not in key else "역추세봇", "", v1[key])
+    db.save_message(rid, "차트천재", "", v1["engine"].replace("(DRY)", ""))
+
+    # 포지션 사유 — v1 트레이딩(규칙엔진 매수 사유) · v1 장기(인용된 투표 멘트)
+    def closed(account, code, reasoning, exit_reasoning):
+        pid, err = db.buy_shared_position(code, code, 100.0, 1_000_000, reasoning, "US", account=account)
+        assert not err
+        db.sell_shared_position(pid, 90.0, exit_reasoning)
+
+    closed("sub", "MOMOX", "차트천재: " + v1["engine"].split(" — ")[1], "차트천재: 추세 이탈")
+    closed("sub", "BANDX", "역추세봇: " + v1["engine-band"].split(" — ")[1], "역추세봇: 중심선 익절")
+    closed("main", "VOTEX", "• 차트천재: " + v1["entry"].split("\n")[0], "• 차트천재: " + v1["exit"].split("\n")[0])
+
+    def stored():
+        return ([(m["agent_name"], m["content"]) for m in db.get_messages_since(0, limit=500, desk="all")],
+                [(p["reasoning"], p["exit_reasoning"]) for p in db.get_all_positions(100)])
+
+    before = stored()
+    assert sum(1 for _, t in before[0] if leak.search(t)) >= len(ALL_SHAPES) + len(free) + 3     # 심은 원문에는 기준이 있다 — 헛도는 검사 방지
+    assert sum(1 for pair in before[1] if leak.search(" ".join(x or "" for x in pair))) >= 2
+
+    bodies = {
+        "fund feed": main.api_messages(Response(), since=0, limit=500, desk="fund"),
+        "fund feed latest": main.api_messages_latest(Response(), n=500, desk="fund"),
+        "v1 feed": main.api_messages(Response(), since=0, limit=500),
+        "v1 feed latest": main.api_messages_latest(Response(), n=500),
+        "positions": main.api_positions(),
+        "portfolio": main.api_portfolio(),
+        "fund": main.api_fund(),
+    }
+    out = {name: json.dumps(body, ensure_ascii=False, default=str) for name, body in bodies.items()}
+    theirs_json = json.dumps(theirs, ensure_ascii=False)[1:-1]
+    for name in ("fund feed", "fund feed latest"):
+        assert theirs_json in out[name], name                                  # 다른 담당의 글은 한 글자도 바뀌지 않았다
+        out[name] = out[name].replace(theirs_json, "")
+        timing_rows = [m["content"] for m in bodies[name] if m["content"] != theirs]
+        assert len(timing_rows) == len(ALL_SHAPES) + len(free)
+        for text in timing_rows:
+            assert not INDICATOR_WORDS.search(text), (name, text)
+        for _, new in free:
+            assert new in timing_rows, (name, new)
+    for name, text in out.items():
+        assert not leak.search(text), name                                     # 기준값은 어떤 표기로도 없다
+        assert "볼린저" not in text and not re.search(r"[A-Z]형 진입", text), name
+
+    today = _v1_lines(monkeypatch)
+    expect = {
+        "fund feed": ("장기 추세선 위 · 밴드 상단권 · 최근 고점 대비", "밴드 하단 이탈", "밴드 위치 0.63으로"),
+        "v1 feed": (today["entry"].split("\n")[0], today["exit"].split("\n")[0], today["band-entry"].split("\n")[0],
+                    today["band-exit"].split("\n")[0], "MOMO 매수 — MACD GC·RSI 조건 충족"),
+        "positions": ("차트천재: MACD GC·RSI 조건 충족", "역추세봇: 평균회귀 하단복귀", "RSI도 받쳐 줘서 진입 자리야",
+                      "RSI가 기준선 밑으로 빠졌어"),
+        "portfolio": ("차트천재: MACD GC·RSI 조건 충족", "역추세봇: 평균회귀 하단복귀", "RSI도 받쳐 줘서 진입 자리야"),
+    }
+    expect["fund feed latest"], expect["v1 feed latest"] = expect["fund feed"], expect["v1 feed"]
+    for name, markers in expect.items():
+        for marker in markers:
+            assert marker in out[name], (name, marker)
+
+    assert stored() == before                                                    # DB 원문은 한 글자도 바뀌지 않았다
+
+
+def test_public_payloads_carry_no_sizing_table(tmp_path, monkeypatch, entry_values):
+    # 사이징 표·하루 상한은 공개 응답의 어느 키·값으로도 나가지 않는다(매매 금액 자체는 계좌 패널에 공개되는 사실)
+    import json
+    import db
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "size.db"))
+    db.init_db()
+    import main
+    monkeypatch.setattr(main, "_ensure_prices", lambda positions: None)
+    monkeypatch.setattr(main, "_price_cache", {})
+    db.ensure_desk_accounts()
+    db.buy_shared_position("TESTCO", "TESTCO", 10.0, aifund._desk_amount("대형주"), "봇 자율 매수 (P)", "US", account="대형주")
+    for name, body in {"fund": main.api_fund(), "positions": main.api_positions(), "portfolio": main.api_portfolio()}.items():
+        text = json.dumps(body, ensure_ascii=False, default=str)
+        assert "TESTCO" in text or name == "portfolio"
+        assert not ENTRY_LEAK.search(text), name
+        for key in ('"weight"', '"max"', "DESK_SIZING", "DAILY_CAP", '"slot"'):
+            assert key not in text, (name, key)

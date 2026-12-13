@@ -125,12 +125,14 @@ for _k, _c in (("P", "#5aa9e6"), ("W", "#c9a227"), ("S", "#e08a3c"), ("H", "#a78
 # ⚠️ 이 파일은 CI의 실제 폴백이다(CI엔 strategy_private.py가 없다).
 #    따라서 값이 '동작하는 값'이어야 한다 — 무의미한 더미를 넣으면 백테스트가
 #    신호를 못 내 테스트가 깨진다(2026-09-07에 실제로 깨뜨렸다).
-#    교과서 표준값(MACD 12/26/9, RSI 14, 볼밴 20/2)은 비밀이 아니라 그대로 두고,
-#    실제로 튜닝한 값만 '동작하되 다른' 값으로 둔다.
-MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9   # 교과서 표준(비밀 아님)
-RSI_PERIOD = 14                 # 교과서 표준
-RSI_MOMENTUM_MIN = 50.0         # RSI 중립선(표준)
-BB_PERIOD, BB_STD = 20, 2.0     # 교과서 표준
+#    그래서 전부 '동작하되 실제와 무관한' 예시값으로 둔다(#297부터 지표 기간·임계값도 포함 —
+#    어느 값이 실제와 같은지 이 파일에서는 알 수 없다).
+MACD_FAST, MACD_SLOW, MACD_SIGNAL = 10, 24, 8   # 예시
+RSI_PERIOD = 13                 # 예시
+RSI_MOMENTUM_MIN = 52.0         # 예시
+RSI_OVERHEAT = 68.0             # 예시 — 모멘텀 진입에서 '과열'로 보고 건너뛰는 선
+RSI_SUPPORT_BAND = (46.0, 56.0) # 예시 — '지지 구간' 분류 범위(진입 유형 라벨용)
+BB_PERIOD, BB_STD = 18, 2.2     # 예시
 MOM_GC_LOOKBACK = 3             # ← 실제 튜닝값과 다름
 MOM_STOP_LOOKBACK = 10          # ← 실제 튜닝값과 다름
 WEIGHT_PCT = 0.10        # 예시
@@ -147,6 +149,16 @@ TREND_BREAKOUT = 20             # ← 실제 튜닝값과 다름
 #   LARGECAP_EXIT_RULE = {"stop": 손절선 %, "half_at": 절반 익절선 %, "floor": 절반 익절 후 잔량 바닥선 %}   # aifund.py (진입가 대비 %)
 #   DISCOVERY_DISASTER_PCT = 재해선 %(음수)                                                             # aifund.py — 강제 재검토 선
 #   V1_STOP_LOSS_PCT = 자동 손절선(비율, 음수)                                                          # orchestrator.py (은퇴한 v1)
+
+# 2차 전략 수치(#297) — 사이징·돌파 하루 상한·타이밍 지표 기준. 같은 방식이다: 실제 값은 strategy_private.py에만 두고,
+# ⚠️ 여기에는 값을 두지 않는다(예시로 폴백하지 않는다). 값이 없으면 그 룰은 발동하지 않는다 — 예시 비중·예시 기준으로 대신 사지 않게.
+#   DESK_SIZING = {"대형주": {"weight": 종목당 비중, "max": 동시 보유 상한}, "발굴주": {...}}   # aifund.py — 없으면 신규 매수 없음
+#   Q_BREAKOUT_DAILY_CAP = 자율 돌파 진입의 하루 상한(건)                                    # aifund.py — 없으면 자율 돌파 진입 없음
+#   Q_INDEX_SLOT = 지수 계좌 슬롯당 금액                                                      # aifund.py (은퇴 계좌)
+#   TIMING_RULE = {"ma_short": 단기선 기간, "ma_mid": 중기선 기간, "ma_long": 장기선 기간,
+#                  "slope_bars": 장기선 상승 판정 간격, "range_bars": 고저 범위 구간,
+#                  "above_low": 범위 저점 대비 배수, "near_high": 범위 고점 대비 비율,
+#                  "index_breakout": 지수 스윙의 돌파 구간}        # backtest.py·aifund.py — 없으면 추세 신호 없음 · 타이밍 판정은 전부 차단
 
 # 공급망 병목 시드 — 실제 종목은 strategy_private.py(비공개). 공개/폴백은 빈 값.
 US_BOTTLENECK_SEED = []

@@ -331,12 +331,11 @@ BUY_MAJORITY = 3               # 장기 위원회 5봇 중 과반(조절 가능 
 SELL_MAJORITY = 3              # 매도 과반 (5봇 중 3). 실적왕 thesis 훼손은 단독 트리거(별도)
 INITIAL_CAPITAL = 75_000_000  # 장기 매수금액 기준 (계좌 시드 INITIAL_BALANCE=1억과 분리 — 시드 올려도 매수금액 불변)
 
-# 확신도 티어: 매수 투표 수(5봇) → 플랫 금액(2026-07-27, 1억 계좌). 값 ≥1 = 절대금액.
-BUY_CONVICTION_TIERS = {
-    5: 15_000_000,   # 만장일치 → 1,500만
-    4: 10_000_000,   # 4/5 → 1,000만
-    3: 5_000_000,    # 턱걸이(과반) → 500만
-}
+# 확신도 티어: 매수 투표 수 → 매수 금액(값 ≥1 = 절대금액 / <1 = 자본 대비 비중). 표는 비공개 모듈에만 둔다(#297).
+try:
+    from strategy_private import V1_BUY_TIERS as BUY_CONVICTION_TIERS, V1_TRADING_BUY_TIERS as TRADING_BUY_CONVICTION_TIERS
+except ImportError:
+    BUY_CONVICTION_TIERS = TRADING_BUY_CONVICTION_TIERS = {}   # 없으면 매수 금액 0 → 체결하지 않는다(예시 금액으로 사지 않는다)
 MARKET_REFRESH_HOURS = 2
 CYCLE_REST_HOURS = 20          # 전 섹터 완료 후 다음 사이클까지 대기
 
@@ -344,7 +343,6 @@ CYCLE_REST_HOURS = 20          # 전 섹터 완료 후 다음 사이클까지 �
 TRADING_INITIAL_CAPITAL = TRADING_BALANCE
 TRADING_BUY_MAJORITY = 3
 TRADING_SELL_MAJORITY = 3
-TRADING_BUY_CONVICTION_TIERS = {5: 0.20, 4: 0.14, 3: 0.09}  # 매수표 → 자본 대비 비중
 
 # ── 상태 ─────────────────────────────────────────────────
 QUANT_BOTS = {"퀀트중독자", "기본농부"}
@@ -622,8 +620,7 @@ def _rule_bot_message(agent_name: str, ohlc, context: str) -> tuple[str, str]:
         if strat == "momentum":
             sig = ts.momentum_signal(closes)
             if sig:
-                r = ts.rsi(closes) or 0
-                return (f"차트 딱 보니까 MACD 골든크로스 떴고 RSI도 {r:.0f}이라 {sig}형 진입 자리야 — 타이밍 좋아, 나는 매수.\n[결정] 매수", "매수")
+                return ("차트 딱 보니까 MACD 골든크로스 떴고 RSI도 받쳐 줘서 진입 자리야 — 타이밍 좋아, 나는 매수.\n[결정] 매수", "매수")
             return "차트상 아직 골든크로스도 안 났고 RSI도 조건 미달이야 — 진입 타이밍 아니라 이번엔 관망할게.\n[결정] 관망", "관망"
         if ts.meanrev_entry(closes):
             return "평균회귀 하단 찍고 다시 올라오는 게 확인됐어 — 과매도 반등 자리라 나는 매수 관점이야.\n[결정] 매수", "매수"
@@ -631,7 +628,7 @@ def _rule_bot_message(agent_name: str, ohlc, context: str) -> tuple[str, str]:
     # context == "sell" (보유 점검)
     if strat == "momentum":
         if ts.momentum_exit(closes):
-            return "MACD 데드크로스에 RSI도 50 밑으로 빠졌어 — 추세 꺾인 거라 나는 매도 관점이야.\n[결정] 매도", "매도"
+            return "MACD 데드크로스가 났거나 RSI가 기준선 밑으로 빠졌어 — 추세 꺾인 거라 나는 매도 관점이야.\n[결정] 매도", "매도"
         return "아직 추세는 살아있어 — 나는 홀드 유지할게.\n[결정] 관망", "관망"
     if ts.meanrev_exit(closes):
         return "평균회귀 중심선 회복했거나 하단 다시 이탈했어 — 청산 신호라 나는 매도 관점이야.\n[결정] 매도", "매도"
@@ -751,7 +748,9 @@ def _tally_votes(decisions: list[tuple[str, int]],
     buy_votes  = [d for d, _ in decisions if d == "매수"]
     sell_votes = [d for d in (d for d, _ in decisions) if d == "매도"]
     if len(buy_votes) >= buy_majority:
-        tval = tiers.get(len(buy_votes), min(tiers.values()) if tiers else 0.05)
+        if not tiers:                         # 금액 표 미설정 — 결정만 돌려주고 금액은 0(_execute_buy가 건너뛴다)
+            return "매수", 0.0
+        tval = tiers.get(len(buy_votes), min(tiers.values()))
         amount = tval if tval >= 1 else capital * tval   # ≥1=절대금액(장기 플랫 티어) / <1=자본대비 비율(트레이딩)
         return "매수", amount
     if len(sell_votes) >= sell_majority:
@@ -767,6 +766,9 @@ def _execute_buy(stock: dict, price: float, buy_amount: float,
     buy_amount: 확신도 티어 기반 고정 금액 (초기 자본 대비)
     account: 'main'(장기) / 'sub'(트레이딩) — 계좌별 잔액·포지션 분리
     """
+    if not buy_amount:                        # 금액 표 미설정(비공개 모듈에 값 없음) — 0원 매수를 만들지 않는다
+        logger.warning(f"[매수 skip] {stock.get('name')} — 확신도 티어 미설정")
+        return
     # 오늘 이미 매수한 종목은 재매수 금지 (계좌별)
     from db import _conn as db_conn
     symbol = stock.get("code") or stock.get("name", "")

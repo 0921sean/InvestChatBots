@@ -9,7 +9,7 @@
 - 최소봉수 미달·데이터 없음 종목은 스킵(카운트).
 
 비교(명세):
-- 전략1 MACD+RSI: 익절 v1(1:2 전량) vs v2(절반+잔량).
+- 전략1 MACD+RSI: 익절 v1(목표 도달 전량) vs v2(절반+잔량).
 - 전략2 평균회귀: (a)단순터치 vs (b)복귀확인.
 
 지표: 승률·손익비·거래당 기댓값·누적수익·MDD·거래횟수.
@@ -22,6 +22,10 @@ try:                                       # M 튜닝값은 비공개(strategy_p
     from strategy_private import TREND_STOP_PCT, TREND_BREAKOUT
 except ImportError:
     from strategy_private_example import TREND_STOP_PCT, TREND_BREAKOUT
+try:                                       # 진입 지표 기준(#297) — 이동평균 기간·범위 구간·배수. 예시로 폴백하지 않는다
+    from strategy_private import TIMING_RULE
+except ImportError:
+    TIMING_RULE = None                     # 없으면 추세 신호는 발화하지 않는다(엉뚱한 기준으로 사지 않게)
 
 logger = logging.getLogger("investchat.backtest")
 
@@ -51,26 +55,27 @@ def _sma(closes, n):
 
 
 def trend_entry(closes, in_uptrend):
-    """M 진입 신호(최신 바 기준 — 라이브 Q용). in_uptrend=시장필터(SPY>200MA).
-    트렌드템플릿(정배열+200선 상승+52주 저점 +30%/고점 25%이내) + N일 신고가 돌파.
+    """M 진입 신호(최신 바 기준 — 라이브 Q용). in_uptrend=시장 필터(시장이 장기선 위).
+    추세 템플릿(이동평균 정배열 + 장기선 상승 + 고저 범위 안의 위치) + 신고가 돌파. 기준값은 비공개(TIMING_RULE).
     backtest_stock의 _mini_fire와 동일 규칙."""
-    if not in_uptrend or len(closes) < 252:
+    r = TIMING_RULE
+    if not r or not in_uptrend or len(closes) < r["range_bars"]:
         return False
     c = closes[-1]
-    s50, s150, s200 = _sma(closes, 50), _sma(closes, 150), _sma(closes, 200)
-    s200_prev = _sma(closes[:-21], 200)
-    if None in (s50, s150, s200, s200_prev):
+    s_s, s_m, s_l = _sma(closes, r["ma_short"]), _sma(closes, r["ma_mid"]), _sma(closes, r["ma_long"])
+    s_l_prev = _sma(closes[:-r["slope_bars"]], r["ma_long"])
+    if None in (s_s, s_m, s_l, s_l_prev):
         return False
-    lo, hi = min(closes[-252:]), max(closes[-252:])
-    if not (c > s50 > s150 > s200 and s200 > s200_prev and c >= 1.30 * lo and c >= 0.75 * hi):
+    lo, hi = min(closes[-r["range_bars"]:]), max(closes[-r["range_bars"]:])
+    if not (c > s_s > s_m > s_l and s_l > s_l_prev and c >= r["above_low"] * lo and c >= r["near_high"] * hi):
         return False
     return c >= max(closes[-TREND_BREAKOUT:])
 
 
 def trend_exit(closes):
-    """M 청산(라이브): 종가가 50일선 하회(추세 이탈)."""
-    s50 = _sma(closes, 50)
-    return s50 is not None and closes[-1] < s50
+    """M 청산(라이브): 종가가 단기선 하회(추세 이탈). 기준 기간은 비공개 — 없으면 신호 없음."""
+    s_s = _sma(closes, TIMING_RULE["ma_short"]) if TIMING_RULE else None
+    return s_s is not None and closes[-1] < s_s
 
 
 def _aligned_macd(closes):
@@ -108,7 +113,7 @@ def _bollinger_series(closes, period=ts.BB_PERIOD, std=ts.BB_STD):
 
 # ── 종목 1개 백테스트 → 체결 시각(exit_idx)·순수익률 트레이드 목록 ──
 def backtest_stock(o, strategy, variant, market, market_ok=None, hard_stop_pct=None):
-    """market_ok: 시장 환경 필터(진입 허용 날짜 set). M에만 적용 — 약세장(SPY<200MA) 진입 차단.
+    """market_ok: 시장 환경 필터(진입 허용 날짜 set). M에만 적용 — 약세장(시장이 장기선 아래) 진입 차단.
     hard_stop_pct: 전 전략 공통 하드스탑(예 -0.15). 진입가 대비 이 이하로 떨어지면 다음 봉 시가 청산.
     None이면 필터·하드스탑 없음(기존 동작)."""
     closes, opens, lows = o["close"], o["open"], o["low"]
@@ -123,9 +128,12 @@ def backtest_stock(o, strategy, variant, market, market_ok=None, hard_stop_pct=N
         ma, sg = _aligned_macd(closes)
         rs = _aligned_rsi(closes)
     elif strategy == "trend":
-        s50 = _sma_series(closes, 50)
-        s150 = _sma_series(closes, 150)
-        s200 = _sma_series(closes, 200)
+        tr = TIMING_RULE
+        if not tr:                          # 기준값이 없으면(비공개 모듈 부재) 추세 전략은 거래를 만들지 않는다
+            return []
+        s_s = _sma_series(closes, tr["ma_short"])
+        s_m = _sma_series(closes, tr["ma_mid"])
+        s_l = _sma_series(closes, tr["ma_long"])
     else:
         lb, mb = _bollinger_series(closes)
 
@@ -140,15 +148,16 @@ def backtest_stock(o, strategy, variant, market, market_ok=None, hard_stop_pct=N
         return ma[t - 1] is not None and ma[t] is not None and ma[t - 1] >= sg[t - 1] and ma[t] < sg[t]
 
     def _mini_fire(t):
-        """추세돌파 진입: 트렌드템플릿(정배열+200선 상승+52주 저점대비 +30%·고점 25%이내) + N일 신고가 돌파.
+        """추세돌파 진입: 추세 템플릿(정배열 + 장기선 상승 + 고저 범위 안의 위치) + 신고가 돌파. 기준값은 비공개.
         (단일종목판 — 상대강도 RS는 교차종목 데이터라 생략.)"""
-        if t < 252 or s50[t] is None or s150[t] is None or s200[t] is None or s200[t - 21] is None:
+        rng, back = tr["range_bars"], tr["slope_bars"]
+        if t < rng or s_s[t] is None or s_m[t] is None or s_l[t] is None or s_l[t - back] is None:
             return False
         c = closes[t]
-        lo = min(closes[t - 251:t + 1])
-        hi = max(closes[t - 251:t + 1])
-        if not (c > s50[t] > s150[t] > s200[t] and s200[t] > s200[t - 21]
-                and c >= 1.30 * lo and c >= 0.75 * hi):
+        lo = min(closes[t - rng + 1:t + 1])
+        hi = max(closes[t - rng + 1:t + 1])
+        if not (c > s_s[t] > s_m[t] > s_l[t] and s_l[t] > s_l[t - back]
+                and c >= tr["above_low"] * lo and c >= tr["near_high"] * hi):
             return False
         return c >= max(closes[t - TREND_BREAKOUT + 1:t + 1])   # 신고가 돌파(피봇 프록시)
 
@@ -191,7 +200,7 @@ def backtest_stock(o, strategy, variant, market, market_ok=None, hard_stop_pct=N
             if strategy == "momentum":
                 hit_stop = closes[t] <= stop
                 hit_tgt = closes[t] >= target
-                trend_out = _dc(t) or (rs[t] is not None and rs[t] < 50)
+                trend_out = _dc(t) or (rs[t] is not None and rs[t] < ts.RSI_MOMENTUM_MIN)
                 if variant == "v1":     # 전량 청산
                     if hit_stop or hit_tgt or trend_out:
                         _record(entry, nxt, t + 1)
@@ -203,8 +212,8 @@ def backtest_stock(o, strategy, variant, market, market_ok=None, hard_stop_pct=N
                     elif hit_stop or trend_out or (half_done and closes[t] <= entry):
                         _record(entry, nxt, t + 1, size=0.5 if half_done else 1.0)
                         in_pos = False
-            elif strategy == "trend":   # 방어적 청산: 50일선 하회(추세 이탈) or 타이트 스탑
-                if (s50[t] is not None and closes[t] < s50[t]) or closes[t] <= stop:
+            elif strategy == "trend":   # 방어적 청산: 단기선 하회(추세 이탈) or 타이트 스탑
+                if (s_s[t] is not None and closes[t] < s_s[t]) or closes[t] <= stop:
                     _record(entry, nxt, t + 1)
                     in_pos = False
             else:                        # 평균회귀 청산: 중심선 익절 or 하단 재이탈 손절
@@ -254,9 +263,13 @@ def classify_regime(bench_closes, lookback=63, up=0.05, down=-0.05):
     return out
 
 
-def market_uptrend_dates(bench, ma=200):
+def market_uptrend_dates(bench, ma=None):
     """벤치마크가 상승국면(종가 > ma일선)인 날짜 set — M 시장 환경 필터용.
-    bench: {'close','dates'} (_fetch_bench 형식). 추세돌파 '약세장 매수 금지' 원칙."""
+    bench: {'close','dates'} (_fetch_bench 형식). 추세돌파 '약세장 매수 금지' 원칙.
+    ma를 안 주면 비공개 기준의 장기선 기간 — 그 값도 없으면 빈 set(진입 허용 날짜 없음)."""
+    ma = ma or (TIMING_RULE or {}).get("ma_long")
+    if not ma:
+        return set()
     closes, dates = bench["close"], bench["dates"]
     sma = _sma_series(closes, ma)
     return {dates[i] for i in range(len(closes)) if sma[i] is not None and closes[i] > sma[i]}
@@ -388,9 +401,10 @@ def collect_blend_trades(data, spec, market_ok, hard_stop_pct=None, market="US")
     return trades
 
 
-def portfolio_sim(trades, calendar, init=1.0, weight=0.02, max_pos=50):
+def portfolio_sim(trades, calendar, init=1.0, weight=None, max_pos=None):
     """자본 인지 계좌 시뮬(순수 — 네트워크 X). 자리·현금 제약 하 진입, 매도 시 자본 회수.
     trades: [{e(진입일),x(청산일),ret(순수익),prio}]. calendar: 거래일 리스트.
+    weight·max_pos를 안 주면 규칙엔진의 종목당 비중·보유 상한(비공개 모듈, 없으면 예시값).
     보유는 원가평가(실현 기준 곡선 — 최종수익 정확, 중간 보수적).
     반환: (curve[(date,equity)], {final_return, mdd, avg_positions})."""
     from collections import defaultdict
@@ -398,6 +412,8 @@ def portfolio_sim(trades, calendar, init=1.0, weight=0.02, max_pos=50):
     for t in trades:
         ent[t["e"]].append(t)
     dates = sorted(set(calendar) | {t["e"] for t in trades} | {t["x"] for t in trades})
+    weight = ts.WEIGHT_PCT if weight is None else weight
+    max_pos = ts.MAX_POSITIONS if max_pos is None else max_pos
     cash, opens, closing = init, [], defaultdict(list)
     curve, pos_counts, peak, mdd = [], [], init, 0.0
     for d in dates:

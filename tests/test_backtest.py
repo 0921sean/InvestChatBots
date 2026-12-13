@@ -78,9 +78,9 @@ def test_sma_series():
 
 
 def test_trend_enters_uptrend_exits_on_breakdown():
-    # 상승추세(정배열·신고가 돌파 → 진입) 후 급락(50일선 하회 → 청산) = 완료거래 발생
+    # 상승추세(정배열·신고가 돌파 → 진입) 후 급락(단기선 하회 → 청산) = 완료거래 발생
     rise = [100.0 + i * 0.3 for i in range(300)]         # 100 → ~190 상승추세
-    drop = [rise[-1] - 4 * i for i in range(1, 31)]      # 급락 → 50일선 하회
+    drop = [rise[-1] - 4 * i for i in range(1, 31)]      # 급락 → 단기선 하회
     c = rise + drop
     o = {"open": list(c), "close": c, "low": [x * 0.99 for x in c],
          "dates": [f"d{i}" for i in range(len(c))]}
@@ -90,18 +90,19 @@ def test_trend_enters_uptrend_exits_on_breakdown():
 
 
 def test_trend_no_entry_in_downtrend():
-    # 하락추세 → 트렌드템플릿 불충족 → 진입 없음
+    # 하락추세 → 추세 템플릿 불충족 → 진입 없음
     c = [200.0 - i * 0.3 for i in range(320)]
     o = {"open": list(c), "close": c, "low": [x * 0.99 for x in c]}
     assert bt.backtest_stock(o, "trend", "std", "US") == []
 
 
 def test_market_uptrend_dates():
-    # 종가가 200일선 위인 날만 set에 담김
-    up = [100.0 + i for i in range(250)]                 # 꾸준한 상승 → 후반부 200선 위
+    # 종가가 장기선 위인 날만 set에 담김 — 기간을 안 주면 주입된 타이밍 기준의 장기선
+    up = [100.0 + i for i in range(250)]                 # 꾸준한 상승 → 후반부 장기선 위
     bench = {"close": up, "dates": [f"d{i}" for i in range(250)]}
-    ok = bt.market_uptrend_dates(bench, ma=200)
-    assert "d249" in ok and "d0" not in ok               # 초기(200선 미형성)는 제외
+    ok = bt.market_uptrend_dates(bench)
+    assert "d249" in ok and "d0" not in ok               # 초기(장기선 미형성)는 제외
+    assert ok == bt.market_uptrend_dates(bench, ma=bt.TIMING_RULE["ma_long"])
 
 
 def test_trend_market_filter_blocks_entry():
@@ -130,10 +131,13 @@ def test_hard_stop_caps_worst_loss():
 
 
 def test_portfolio_sim_compounds_one_trade():
-    # 거래 1건 +50%, 2% 사이징 → 최종 = 0.98 + 0.02×1.5 = 1.01 → +1%
+    # 거래 1건 +50%, 비중 w → 최종 = (1−w) + w×1.5 → +w/2
     curve, st = bt.portfolio_sim([{"e": "d1", "x": "d2", "ret": 0.5, "prio": 0}],
-                                 ["d1", "d2"], init=1.0, weight=0.02, max_pos=50)
-    assert abs(st["final_return"] - 0.01) < 1e-9
+                                 ["d1", "d2"], init=1.0, weight=0.04, max_pos=9)
+    assert abs(st["final_return"] - 0.02) < 1e-9
+    # 비중·보유 상한을 안 주면 규칙엔진의 값(비공개 모듈, 없으면 예시)
+    _, st2 = bt.portfolio_sim([{"e": "d1", "x": "d2", "ret": 0.5, "prio": 0}], ["d1", "d2"])
+    assert abs(st2["final_return"] - bt.ts.WEIGHT_PCT / 2) < 1e-9
 
 
 def test_portfolio_sim_respects_max_positions():
@@ -172,10 +176,10 @@ def test_trend_entry_live():
     c = [round(100.0 + i * 0.3, 2) for i in range(300)]    # 상승추세, 최신=신고가
     assert bt.trend_entry(c, in_uptrend=True) is True
     assert bt.trend_entry(c, in_uptrend=False) is False  # 시장필터 하락 → 진입 X
-    assert bt.trend_entry(c[:100], in_uptrend=True) is False  # 252봉 미만
+    assert bt.trend_entry(c[:100], in_uptrend=True) is False  # 범위 구간보다 짧은 이력
 
 
 def test_trend_exit_live():
     up = [100.0 + i for i in range(60)]
-    assert bt.trend_exit(up) is False                   # 50일선 위 → 홀드
-    assert bt.trend_exit(up + [50.0]) is True            # 급락 50일선 하회 → 청산
+    assert bt.trend_exit(up) is False                   # 단기선 위 → 홀드
+    assert bt.trend_exit(up + [50.0]) is True            # 급락 단기선 하회 → 청산

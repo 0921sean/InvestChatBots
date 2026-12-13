@@ -660,12 +660,27 @@ def test_exit_rule_holds_in_range(monkeypatch):
 
 
 
-def test_desk_sizing_largecap_concentrated_discovery_diversified():
-    # 대형주 집중(8%×12) / 발굴주 분산(4%×20)
-    assert aifund._desk_amount("대형주") == 5_000_000
-    assert aifund._desk_amount("발굴주") == 2_500_000
-    assert aifund._desk_can_open("대형주", 9) and not aifund._desk_can_open("대형주", 10)
-    assert aifund._desk_can_open("발굴주", 19) and not aifund._desk_can_open("발굴주", 20)
+def test_desk_sizing_follows_private_table():
+    # 종목당 금액 = 데스크 시드 × 비중, 보유 상한에서 닫힌다 — 수치는 비공개 표에서만 온다(#297, 여기선 시험값)
+    import db
+    for desk, rule in aifund.DESK_SIZING.items():
+        assert aifund._desk_amount(desk) == db.DESK_SEED * rule["weight"] > 0
+        assert aifund._desk_can_open(desk, rule["max"] - 1) and not aifund._desk_can_open(desk, rule["max"])
+
+
+def test_no_sizing_means_no_new_buys(tmp_path, monkeypatch):
+    # 비공개 모듈에 사이징이 없으면(CI·공개 클론·옛 비공개 파일) 신규 매수가 나가지 않는다 — 예시 비중으로 대신 사지 않는다
+    import db
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "nosize.db"))
+    db.init_db(); db.ensure_desk_accounts()
+    monkeypatch.setattr(aifund, "DESK_SIZING", None)
+    monkeypatch.setattr(aifund, "BUY_APPROVAL_REQUIRED", False)
+    monkeypatch.setattr(aifund, "_narrate", lambda *a, **k: None)
+    assert aifund._desk_amount("대형주") == 0.0 and not aifund._desk_can_open("대형주", 0)
+    ok = aifund._submit_buy_approval("발굴주", "발굴주", "TESTCO", "TESTCO", 10.0, aifund._desk_amount("발굴주"),
+                                     ["S"], "US", reason="테스트")
+    assert ok is False
+    assert db.get_open_positions(account="발굴주") == [] and db.get_pending_buys() == []
 
 
 def test_run_largecap_select_resume_skips_done(monkeypatch):
@@ -826,25 +841,25 @@ def test_observation_review_conviction_too_early_keeps_observing(tmp_path, monke
 
 # ── Q 지수 스윙 데스크 ──────────────────────────────────
 def _idx_series(trend="up"):
-    # 200일선 위 상승추세 + 마지막 봉 신고가 (또는 미러)
+    # 장기선 위 상승추세 + 마지막 봉 신고가 (또는 미러)
     if trend == "up":
         return [100 + i * 0.5 for i in range(260)]                  # 단조 상승 → 항상 신고가
     return [230 - i * 0.5 for i in range(260)]                      # 단조 하락 → 항상 신저가
 
 
 def test_q_index_signal_long_inverse_none():
-    assert aifund.q_index_signal(_idx_series("up")) == "long"       # 200MA 위 + 신고가
-    assert aifund.q_index_signal(_idx_series("down")) == "inverse"  # 200MA 아래 + 신저가
+    assert aifund.q_index_signal(_idx_series("up")) == "long"       # 장기선 위 + 신고가
+    assert aifund.q_index_signal(_idx_series("down")) == "inverse"  # 장기선 아래 + 신저가
     flat = [100.0] * 260
-    assert aifund.q_index_signal(flat) is None                      # 돌파 없음(신고가=신저가 동시라 200MA 경계)
+    assert aifund.q_index_signal(flat) is None                      # 돌파 없음(신고가=신저가 동시라 장기선 경계)
     assert aifund.q_index_signal([100] * 50) is None                # 데이터 부족
 
 
 def test_q_index_exit_mirror():
     up, down = _idx_series("up"), _idx_series("down")
-    assert aifund.q_index_exit(down, "long") is True                # 롱: 50MA 이탈 → 청산
+    assert aifund.q_index_exit(down, "long") is True                # 롱: 단기선 이탈 → 청산
     assert aifund.q_index_exit(up, "long") is False
-    assert aifund.q_index_exit(up, "inverse") is True               # 인버스: 50MA 회복 → 청산
+    assert aifund.q_index_exit(up, "inverse") is True               # 인버스: 단기선 회복 → 청산
     assert aifund.q_index_exit(down, "inverse") is False
 
 
@@ -883,7 +898,7 @@ def test_run_q_index_desk_exits_on_reversal(tmp_path, monkeypatch):
             "SPY": {"close": [100.0] * 260}, "SH": {"close": [100.0] * 260}}
     monkeypatch.setattr(bt, "_fetch", lambda tickers, period="2y": data)
     r = aifund.run_q_index_desk()
-    assert "QQQ" in r["sold"]                                       # 50MA 이탈 → 롱 청산
+    assert "QQQ" in r["sold"]                                       # 단기선 이탈 → 롱 청산
     assert db.get_open_positions(account="Q지수") == [] or \
         all(p["code"] != "QQQ" for p in db.get_open_positions(account="Q지수"))
 
@@ -1422,38 +1437,58 @@ def test_analyze_stock_injects_macro(tmp_path, monkeypatch):
     assert "지정학 리스크 확대" in cap["p"]                     # 종목 판단에 거시가 실림
 
 
-# ── q_veto 50MA 대칭(사자마자 청산 방지) ──────────────────
-def _series(px, s50_target, s200_target):
-    """마지막 종가 px, 50MA≈s50_target, 200MA≈s200_target인 시계열 구성."""
-    # 앞 150봉은 s200 수준, 뒤 49봉은 s50 수준, 마지막이 px
-    head = [s200_target * 2 - s50_target] * 150     # 200MA를 목표치로 끌어올릴 값
-    tail = [s50_target] * 49
+# ── q_veto 단기선 대칭(사자마자 청산 방지) ──────────────────
+def _series(px, short_target, long_target):
+    """마지막 종가 px, 단기선≈short_target, 장기선≈long_target인 시계열 구성. 기간은 주입된 타이밍 기준에서."""
+    import backtest as bt
+    n_s, n_l = bt.TIMING_RULE["ma_short"], bt.TIMING_RULE["ma_long"]
+    head = [long_target * 2 - short_target] * (n_l - n_s)     # 장기선을 목표치로 끌어올릴 값
+    tail = [short_target] * (n_s - 1)
     return head + tail + [px]
 
 
-def test_q_veto_blocks_below_50ma_even_above_200ma():
-    """두 선 사이(200MA 위·50MA 아래)는 매수 차단 — 청산 조건과 동시 충족되던 회전 방지."""
+def _two_lines(closes):
     import backtest as bt
-    closes = _series(px=100.0, s50_target=110.0, s200_target=90.0)
-    s50, s200 = bt._sma(closes, 50), bt._sma(closes, 200)
-    assert closes[-1] < s50 and closes[-1] > s200          # 전제: 두 선 사이
+    return bt._sma(closes, bt.TIMING_RULE["ma_short"]), bt._sma(closes, bt.TIMING_RULE["ma_long"])
+
+
+def test_q_veto_blocks_between_the_two_lines():
+    """두 선 사이(장기선 위·단기선 아래)는 매수 차단 — 청산 조건과 동시 충족되던 회전 방지."""
+    closes = _series(px=100.0, short_target=110.0, long_target=90.0)
+    s_short, s_long = _two_lines(closes)
+    assert closes[-1] < s_short and closes[-1] > s_long     # 전제: 두 선 사이
     veto, why = aifund.q_veto(closes, True)
-    assert veto is True and "50일선" in why
+    assert veto is True and why.startswith("단기 추세선 아래")
 
 
 def test_q_veto_passes_above_both():
-    import backtest as bt
-    closes = _series(px=130.0, s50_target=110.0, s200_target=90.0)
-    s50, s200 = bt._sma(closes, 50), bt._sma(closes, 200)
-    assert closes[-1] > s50 and closes[-1] > s200
+    closes = _series(px=130.0, short_target=110.0, long_target=90.0)
+    s_short, s_long = _two_lines(closes)
+    assert closes[-1] > s_short and closes[-1] > s_long
     assert aifund.q_veto(closes, True) == (False, "")
 
 
-def test_q_veto_200ma_takes_precedence():
-    closes = _series(px=50.0, s50_target=110.0, s200_target=90.0)
+def test_q_veto_long_line_takes_precedence():
+    closes = _series(px=50.0, short_target=110.0, long_target=90.0)
     veto, why = aifund.q_veto(closes, True)
-    assert veto is True and "200일선" in why               # 더 심각한 사유 우선
+    assert veto is True and why.startswith("장기 추세선 아래")   # 더 심각한 사유 우선
     assert aifund.q_veto(closes, False)[1].startswith("약세장")   # 시장 필터가 최우선
+
+
+def test_timing_without_private_rule_blocks_instead_of_guessing(monkeypatch):
+    # 지표 기준이 없으면(비공개 모듈에 값 없음) 판정하지 않는다 — 매수는 막고, 신호는 내지 않는다(#297)
+    import backtest as bt
+    closes = _series(px=130.0, short_target=110.0, long_target=90.0)     # 기준이 있으면 통과하는 자리
+    up = [100 + i * 0.5 for i in range(300)]
+    monkeypatch.setattr(bt, "_fetch_bench", lambda *a, **k: {"close": up})
+    assert aifund._spy_uptrend() is True and aifund.q_index_signal(up) == "long" and bt.trend_entry(up, True)
+    monkeypatch.setattr(bt, "TIMING_RULE", None)
+    assert aifund.q_veto(closes, True) == (True, "타이밍 기준 미설정")
+    assert aifund._spy_uptrend() is False                                # 시장 필터도 '약세'로 본다
+    assert aifund.q_index_signal(up) is None and aifund.q_index_exit(up[::-1], "long") is False
+    assert bt.trend_entry(up, True) is False and bt.trend_exit(up[::-1]) is False
+    assert bt.market_uptrend_dates({"close": up, "dates": list(range(300))}) == set()
+    assert aifund._q_snapshot(up).startswith("현재가 ")                   # 멘트 재료는 나오되 기준 없이
 
 
 # ── J 전용 지수 풀 ────────────────────────────────────
@@ -1878,7 +1913,7 @@ def test_blog_buy_entry_asof_post_date(tmp_path, monkeypatch):
 
 
 def test_q_breakout_autonomous_entry(tmp_path, monkeypatch):
-    # #221: 유니버스 종목이 돌파(M) 발화하면 Q 자율 매수(하루 2건 캡), B 신호·미발화는 제외
+    # #221: 유니버스 종목이 돌파(M) 발화하면 Q 자율 매수(하루 상한까지 — 수치는 비공개, 여기선 시험값), B 신호·미발화는 제외
     import db, backtest, notifier, risk
     monkeypatch.setenv("DB_PATH", str(tmp_path / "qb.db"))      # 영속 캡(#226)이 라이브 DB 안 건드리게 격리
     db.init_db()
@@ -1911,7 +1946,8 @@ def test_q_breakout_autonomous_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(aifund, "q_entry_signal",
                         lambda closes, up: "M" if len(closes) == 2 else None)   # 오늘 신규 발화(어제 미발화)
     r2 = aifund.run_largecap_execute()
-    assert len(r2["bought"]) == 2 and len(bought) == 2        # 하루 2건 캡
+    cap = aifund.Q_BREAKOUT_DAILY_CAP
+    assert len(r2["bought"]) == cap == len(bought) and cap < 4   # 네 종목이 발화했지만 하루 상한까지만
     bought.clear()
     r2b = aifund.run_largecap_execute()                        # '재실행' — 영속 카운터라 추가 매수 0(#226)
     assert r2b["bought"] == [] and bought == []
@@ -1920,4 +1956,9 @@ def test_q_breakout_autonomous_entry(tmp_path, monkeypatch):
                         lambda closes, up: "M")               # 어제도 발화(연속 신호) → 추격 금지(#224)
     r3 = aifund.run_largecap_execute()
     assert r3["bought"] == [] and bought == []
+    _db.set_ops_state("q_breakout:" + aifund._today_kst(), "0")
+    monkeypatch.setattr(aifund, "q_entry_signal", lambda closes, up: "M" if len(closes) == 2 else None)
+    monkeypatch.setattr(aifund, "Q_BREAKOUT_DAILY_CAP", None)   # 상한 미설정(비공개 모듈에 값 없음) → 자율 돌파 진입 없음
+    r4 = aifund.run_largecap_execute()
+    assert r4["bought"] == [] and bought == []
 
