@@ -99,7 +99,7 @@ def disk_status_line(free_mb: int = None) -> str:
 
 
 def check_disk_space() -> dict:
-    """사이클 시작마다 호출 — 경고·위험 단계면 오너 알림. 단계별 하루 1회 캡(ops_state 일일 카운터 — 재시작 무관).
+    """워크데이 사이클 시작 + 15분 워치독 잡이 호출 — 경고·위험 단계면 오너 알림. 단계별 하루 1회 캡(ops_state 일일 카운터 — 재시작 무관).
     같은 날 경고→위험으로 나빠지면 한 번 더 알리고, 위험을 알린 날의 경고는 생략한다. LLM 0."""
     free_mb = disk_free_mb()
     level = disk_level(free_mb)

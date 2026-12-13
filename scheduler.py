@@ -4,7 +4,7 @@ from apscheduler.executors.pool import ThreadPoolExecutor
 
 from aifund import (run_largecap_cycle, run_discovery_cycle, run_bottleneck_curation,
                     run_macro_briefing, run_q_index_desk, run_risk_review, run_weekly_report,
-                    run_split_adjust, run_workday, WORKDAY_ENABLED)
+                    run_split_adjust, run_workday, WORKDAY_ENABLED, _disk_watch)
 
 
 def _refresh_market_snapshot():
@@ -90,7 +90,9 @@ def start_scheduler():
                       id="market_snapshot", misfire_grace_time=900)
     scheduler.add_job(ops.backup_db, CronTrigger(hour=3, minute=0),
                       id="db_backup", misfire_grace_time=3600)
-    scheduler.add_job(lambda: (ops.beat(), ops.watchdog()), CronTrigger(minute="*/15"),
+    # 디스크 여유 2단계 알림(#295)도 여기서 — 워크데이 밖(야간·주말·03:00 백업)까지 24시간. 캡은 워크데이와 같은 카운터.
+    # 맨 앞에 둔다: 디스크가 가득 차면 하트비트 기록(DB 쓰기)부터 실패해 잡이 거기서 멈춘다. 감시는 예외를 삼킨다.
+    scheduler.add_job(lambda: (_disk_watch(), ops.beat(), ops.watchdog()), CronTrigger(minute="*/15"),
                       id="watchdog", misfire_grace_time=600)
     # 비공개 실험 계좌 잡 — 규칙·시각은 미추적 모듈 안에 있다. 모듈이 없으면(CI·공개 클론) 건너뜀.
     try:
