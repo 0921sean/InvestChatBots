@@ -148,6 +148,16 @@ TREND_BREAKOUT = 20             # ← 실제 튜닝값과 다름
 #   DISCOVERY_DISASTER_PCT = 재해선 %(음수)                                                             # aifund.py — 강제 재검토 선
 #   V1_STOP_LOSS_PCT = 자동 손절선(비율, 음수)                                                          # orchestrator.py (은퇴한 v1)
 
+# 2차 전략 수치(#297) — 사이징·돌파 하루 상한·타이밍 지표 기준. 같은 방식이다: 실제 값은 strategy_private.py에만 두고,
+# ⚠️ 여기에는 값을 두지 않는다(예시로 폴백하지 않는다). 값이 없으면 그 룰은 발동하지 않는다 — 예시 비중·예시 기준으로 대신 사지 않게.
+#   DESK_SIZING = {"대형주": {"weight": 종목당 비중, "max": 동시 보유 상한}, "발굴주": {...}}   # aifund.py — 없으면 신규 매수 없음
+#   Q_BREAKOUT_DAILY_CAP = 자율 돌파 진입의 하루 상한(건)                                    # aifund.py — 없으면 자율 돌파 진입 없음
+#   Q_INDEX_SLOT = 지수 계좌 슬롯당 금액                                                      # aifund.py (은퇴 계좌)
+#   TIMING_RULE = {"ma_short": 단기선 기간, "ma_mid": 중기선 기간, "ma_long": 장기선 기간,
+#                  "slope_bars": 장기선 상승 판정 간격, "range_bars": 고저 범위 구간,
+#                  "above_low": 범위 저점 대비 배수, "near_high": 범위 고점 대비 비율,
+#                  "index_breakout": 지수 스윙의 돌파 구간}        # backtest.py·aifund.py — 없으면 추세 신호 없음 · 타이밍 판정은 전부 차단
+
 # 공급망 병목 시드 — 실제 종목은 strategy_private.py(비공개). 공개/폴백은 빈 값.
 US_BOTTLENECK_SEED = []
 

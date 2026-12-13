@@ -117,7 +117,7 @@ def precheck_buy(account, code, amount) -> tuple:
                        f"{DAILY_LOSS_PCT*100:.0f}%) — 오늘 신규매수 중단"), True
     if st["positions"] >= MAX_POSITIONS:
         return False, f"⚠️ 포지션 수 상한 ({st['positions']}/{MAX_POSITIONS})", False
-    # 단일 종목 비중 상한 — Q지수는 2슬롯(각 50%) 전술 계좌라 설계상 제외.
+    # 단일 종목 비중 상한 — Q지수는 슬롯 분할 전술 계좌라 설계상 제외.
     equity = st["equity"] or amount
     if account != "Q지수" and equity and (amount / equity) > MAX_WEIGHT:
         return False, f"⚠️ 단일 종목 비중 상한 초과 ({amount/equity*100:.0f}% > {MAX_WEIGHT*100:.0f}%)", False

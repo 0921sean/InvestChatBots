@@ -13,6 +13,10 @@ CI에는 CLI도 `.env`도 없으므로 (b)는 아무것도 바꾸지 않고, (a)
 반대 방향도 하나 막는다 — (c) `DB_PATH`가 없으면 기본 DB가 운영 디렉터리의 라이브 DB 파일이 된다.
 DB를 따로 지정하지 않은 테스트가 거기에 쓴다(워크데이 테스트의 하트비트 등 — 워치독이 읽는 값이다).
 `DB_PATH`가 없을 때만 일회용 DB를 물린다. CI처럼 이미 지정돼 있으면 건드리지 않는다.
+
+(d) 전략 수치(#297) — 사이징·돌파 하루 상한·타이밍 지표 기준은 미추적 비공개 모듈에만 있다.
+CI에는 그 모듈이 없어 룰이 꺼져 있고, 운영 Mac에는 실제 값이 있다. 모든 테스트에 같은 **시험값**을 넣어
+두 환경의 결과를 같게 하고, 실제 값이 테스트의 기대값으로 스며들지 않게 한다.
 """
 import atexit
 import os
@@ -63,6 +67,32 @@ if "DB_PATH" not in os.environ:
     os.environ["DB_PATH"] = os.path.join(_tmp_db_dir.name, "default.db")
     import db as _db
     _db.init_db()
+
+
+# ── (d) 전략 수치는 시험값으로 고정 ───────────────────────────
+# 실제 값과 무관한 숫자다(실제 값은 추적 파일 어디에도 적지 않는다). 기대값은 이 표가 아니라
+# 모듈 속성(aifund.DESK_SIZING 등)에서 읽어 쓴다. '값이 없을 때'를 보려는 테스트는 monkeypatch로 None을 넣는다.
+TEST_STRATEGY = {
+    "aifund": {
+        "DESK_SIZING": {"대형주": {"weight": 0.08, "max": 7}, "발굴주": {"weight": 0.03, "max": 11}},
+        "Q_BREAKOUT_DAILY_CAP": 3,
+        "Q_INDEX_SLOT": 3_000_000,
+    },
+    "backtest": {
+        "TIMING_RULE": {"ma_short": 40, "ma_mid": 120, "ma_long": 180, "slope_bars": 15, "range_bars": 230,
+                        "above_low": 1.2, "near_high": 0.8, "index_breakout": 15},
+    },
+}
+
+
+@pytest.fixture(autouse=True)
+def strategy_test_values(monkeypatch):
+    import copy
+    import importlib
+    for module, values in TEST_STRATEGY.items():
+        mod = importlib.import_module(module)
+        for name, value in values.items():
+            monkeypatch.setattr(mod, name, copy.deepcopy(value))
 
 
 # ── (a) 목킹 안 된 claude CLI 실행 차단 ─────────────────────────
