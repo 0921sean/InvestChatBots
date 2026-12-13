@@ -1,0 +1,213 @@
+"""디스크 여유 감시(#295) — 임계 경계 · 하루 1회 캡 · 단계 전환 · 상황판 한 줄 · 워크데이 배선.
+
+디스크 여유와 오너 알림은 전부 목킹한다(실제 디스크 상태·실발송과 무관하게 같은 결과). DB는 일회용.
+"""
+import types
+from datetime import datetime, timezone, timedelta
+
+import pytest
+
+import aifund
+
+GB = 1024          # ops.disk_free_mb 단위(MB) 기준 1GB
+
+
+@pytest.fixture
+def disk(tmp_path, monkeypatch):
+    """일회용 DB + 목킹된 디스크 여유(`disk.free_mb`) · 날짜(`disk.day`) · 오너 알림 기록(`disk.sent`)."""
+    import db, notifier, ops
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "disk.db"))
+    db.init_db()
+    st = types.SimpleNamespace(free_mb=100 * GB, day=14, sent=[])
+    monkeypatch.setattr(ops, "DISK_WARN_GB", 5.0)                 # 셸의 오버라이드와 무관하게 기본선으로
+    monkeypatch.setattr(ops, "DISK_CRIT_GB", 2.0)
+    monkeypatch.setattr(ops, "disk_free_mb", lambda: st.free_mb)
+    monkeypatch.setattr(ops, "_kst", lambda: datetime(2026, 12, st.day, 9, 0, tzinfo=timezone(timedelta(hours=9))))
+    monkeypatch.setattr(notifier, "notify", lambda title, body, **k: st.sent.append((title, body)))
+    return st
+
+
+def _check(st, free_mb):
+    import ops
+    st.free_mb = free_mb
+    return ops.check_disk_space()
+
+
+# ── 임계 경계 ──────────────────────────────────────────
+@pytest.mark.parametrize("free_mb, level", [
+    (100 * GB, None),
+    (5 * GB, None),               # 정확히 5GB는 정상 — '미만'만 경고
+    (5 * GB - 1, "warning"),
+    (2 * GB, "warning"),          # 정확히 2GB는 아직 경고
+    (2 * GB - 1, "critical"),
+    (0, "critical"),
+    (-1, None),                   # 측정 실패(-1)는 단계 없음 — 알리지 않는다
+])
+def test_disk_level_boundaries(disk, free_mb, level):
+    import ops
+    assert ops.disk_level(free_mb) == level
+    r = _check(disk, free_mb)
+    assert r["level"] == level and r["notified"] is (level is not None)
+    assert len(disk.sent) == (1 if level else 0)
+
+
+def test_thresholds_env_override(monkeypatch):
+    # 상수는 import 시점에 환경변수를 읽는다 — 도는 ops 모듈은 건드리지 않고 별도 사본으로 확인
+    import importlib.util, ops
+    monkeypatch.setenv("DISK_WARN_GB", "10")
+    monkeypatch.setenv("DISK_CRIT_GB", "3.5")
+    spec = importlib.util.spec_from_file_location("ops_env_probe", ops.__file__)
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    assert (probe.DISK_WARN_GB, probe.DISK_CRIT_GB) == (10.0, 3.5)
+    assert probe.disk_level(9 * GB) == "warning" and probe.disk_level(3 * GB) == "critical"
+
+
+def test_measures_the_volume_holding_the_db(tmp_path, monkeypatch):
+    # 여유 공간은 라이브 DB 파일이 있는 볼륨에서 잰다(shutil.disk_usage에 DB 경로를 넘긴다)
+    import ops
+    asked = []
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "live.db"))
+    monkeypatch.setattr(ops.shutil, "disk_usage",
+                        lambda p: (asked.append(p), types.SimpleNamespace(free=3 * GB * 1024 * 1024))[1])
+    assert ops.disk_free_mb() == 3 * GB and asked == [str(tmp_path / "live.db")]
+
+
+# ── 알림 내용 ──────────────────────────────────────────
+def test_warning_message_has_free_gb_and_level(disk):
+    _check(disk, int(3.4 * GB))
+    (title, body), = disk.sent
+    assert "경고" in title and "3.4GB" in body and "경고(5GB 미만)" in body
+    assert "라이브 DB 쓰기 실패 위험" not in body                  # 위험 단계 전용 문구
+
+
+def test_critical_message_names_db_write_risk(disk):
+    _check(disk, int(1.5 * GB))
+    (title, body), = disk.sent
+    assert "위험" in title and "1.5GB" in body and "위험(2GB 미만)" in body
+    assert "라이브 DB 쓰기 실패 위험" in body
+
+
+# ── 하루 1회 캡 ────────────────────────────────────────
+def test_same_level_notifies_once_per_day(disk):
+    import db
+    assert _check(disk, 4 * GB)["notified"] is True
+    for _ in range(5):                                            # 같은 날 사이클이 몇 번 돌아도
+        assert _check(disk, 3 * GB)["notified"] is False
+    assert len(disk.sent) == 1
+    assert db.count_daily_counter("disk_alert_warning", "2026-12-14") == 1   # 캡은 DB에 — 재시작해도 유지
+    disk.day = 15                                                 # 날이 바뀌면 다시 1회
+    assert _check(disk, 3 * GB)["notified"] is True
+    assert len(disk.sent) == 2
+
+
+def test_critical_cap_once_per_day(disk):
+    assert _check(disk, 1 * GB)["notified"] is True
+    assert _check(disk, 1 * GB)["notified"] is False
+    assert _check(disk, 500)["notified"] is False
+    assert len(disk.sent) == 1
+
+
+def test_healthy_disk_writes_no_counter(disk):
+    import db
+    assert _check(disk, 50 * GB) == {"free_mb": 50 * GB, "level": None, "notified": False}
+    assert db.get_ops_state("disk_alert_warning:2026-12-14") is None and disk.sent == []
+
+
+# ── 단계 전환 ──────────────────────────────────────────
+def test_escalation_same_day_notifies_again(disk):
+    # 아침에 경고를 알렸어도, 같은 날 위험으로 나빠지면 한 번 더 알린다(가장 놓치면 안 되는 알림)
+    assert _check(disk, 4 * GB)["notified"] is True
+    assert _check(disk, 1 * GB)["notified"] is True
+    assert [("경고" in t, "위험" in t) for t, _ in disk.sent] == [(True, False), (False, True)]
+    assert _check(disk, 1 * GB)["notified"] is False              # 위험도 하루 1회
+    assert len(disk.sent) == 2
+
+
+def test_deescalation_same_day_is_silent(disk):
+    # 위험을 알린 날 일부만 정리돼 경고 구간으로 돌아오면 다시 알리지 않는다 — 다음 날에도 낮으면 그때 알린다
+    assert _check(disk, 1 * GB)["notified"] is True
+    assert _check(disk, 3 * GB)["notified"] is False
+    assert len(disk.sent) == 1
+    disk.day = 15
+    assert _check(disk, 3 * GB)["notified"] is True and "경고" in disk.sent[-1][0]
+
+
+def test_recovery_then_relapse_same_day_stays_capped(disk):
+    assert _check(disk, 4 * GB)["notified"] is True
+    assert _check(disk, 20 * GB) == {"free_mb": 20 * GB, "level": None, "notified": False}   # 정리됨
+    assert _check(disk, 4 * GB)["notified"] is False              # 같은 날 다시 내려가도 경고는 1회
+    assert len(disk.sent) == 1
+
+
+def test_alert_goes_out_even_if_cap_write_fails(disk, monkeypatch):
+    # 디스크가 가득 차면 캡 기록(DB 쓰기)부터 실패한다 — 그 순간에도 알림은 이미 나가 있어야 한다
+    import db
+    def full(*a, **k):
+        raise OSError("database or disk is full")
+    monkeypatch.setattr(db, "incr_daily_counter", full)
+    with pytest.raises(OSError):
+        _check(disk, 100)
+    assert len(disk.sent) == 1 and "라이브 DB 쓰기 실패 위험" in disk.sent[0][1]
+
+
+# ── 주간 상황판 한 줄 ───────────────────────────────────
+@pytest.mark.parametrize("free_mb, line", [
+    (int(12.3 * GB), "디스크 여유 12.3GB (정상)"),
+    (int(3.4 * GB), "디스크 여유 3.4GB — ⚠️ 경고(5GB 미만)"),
+    (int(1.5 * GB), "디스크 여유 1.5GB — 🚨 위험(2GB 미만) · 라이브 DB 쓰기 실패 위험"),
+    (-1, "디스크 여유: 측정 실패"),
+])
+def test_weekly_board_shows_disk_line(disk, monkeypatch, free_mb, line):
+    import db, fetchers
+    db.ensure_desk_accounts()
+    monkeypatch.setattr(fetchers, "fetch_stock_price", lambda c: 100.0)
+    monkeypatch.setattr(aifund, "LARGECAP_EXIT_RULE", None)
+    disk.free_mb = free_mb
+    aifund.run_weekly_report()
+    c = db.get_latest_weekly_report()["content"]
+    todo = c[c.index("■ 사장님 할 일"):c.index("■ 관전 지표")]
+    assert line in todo.splitlines()
+    assert [t for t, _ in disk.sent] == ["📊 상황판 도착"]         # 상황판은 보여 주기만 — 디스크 알림은 따로 안 보낸다
+
+
+# ── 워크데이 배선 ──────────────────────────────────────
+def _workday(monkeypatch, end_hour):
+    monkeypatch.setattr(aifund, "NEW_DESK_ENABLED", True)
+    monkeypatch.setattr(aifund, "WORKDAY_ENABLED", True)
+    monkeypatch.setattr(aifund, "_workday_date", None)
+    monkeypatch.setattr(aifund, "WORKDAY_END_HOUR", end_hour)
+    monkeypatch.setattr(aifund, "_narrate", lambda *a, **k: None)
+    for fn in ("run_macro_briefing", "run_blog_stock_review", "_run_alloc_review", "run_bottleneck_curation",
+               "run_j_index_review", "run_q_index_desk", "run_risk_review"):
+        monkeypatch.setattr(aifund, fn, lambda *a, **k: None)
+
+
+def test_workday_checks_disk_at_clock_in_and_each_round(monkeypatch):
+    import agents, ops
+    order = []
+    _workday(monkeypatch, end_hour=24)                            # 루프 진입(실행 시각 무관)
+    monkeypatch.setattr(ops, "check_disk_space", lambda: order.append("disk"))
+    monkeypatch.setattr(aifund, "run_largecap_cycle", lambda *a, **k: order.append("morning"))
+    monkeypatch.setattr(aifund, "run_discovery_cycle", lambda *a, **k: order.append("round"))
+    monkeypatch.setattr(agents, "is_claude_token_exhausted", lambda: False)
+    monkeypatch.setattr(aifund, "_user_active", lambda: False)
+    naps = []
+    def sleep(_s):                                               # 두 번째 라운드 뒤 휴식에서 루프 탈출
+        naps.append(1)
+        if len(naps) == 2:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(aifund._time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        aifund.run_workday()
+    assert order == ["disk", "morning", "disk", "round", "disk", "round"]   # 출근 직후 + 라운드 시작마다
+
+
+def test_workday_survives_disk_check_failure(monkeypatch):
+    import ops
+    _workday(monkeypatch, end_hour=0)                             # 아침 블록만 돌고 퇴근
+    monkeypatch.setattr(aifund, "run_largecap_cycle", lambda *a, **k: None)
+    def boom():
+        raise RuntimeError("statvfs 실패")
+    monkeypatch.setattr(ops, "check_disk_space", boom)
+    assert aifund.run_workday() == {"rounds": 0}                  # 감시가 깨져도 워크데이는 계속
