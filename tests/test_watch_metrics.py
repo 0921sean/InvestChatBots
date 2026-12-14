@@ -14,12 +14,8 @@ import subprocess
 import pytest
 from fastapi.testclient import TestClient
 
-os.environ["DB_PATH"] = "test_e2e.db"
-
 import db
 from db import init_db
-
-init_db()
 
 import main
 from main import app, COOKIE_NAME, OWNER_TOKEN

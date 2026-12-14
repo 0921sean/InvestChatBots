@@ -4,17 +4,13 @@
 실제 사례: AVGO가 발굴주 결재로 올라옴(#55). 같은 종목이 과거엔 발굴주(#6)·
 대형주(#14) 양쪽으로 상신됐고, 발굴주 결재였던 #6은 체결이 대형주 계좌로 났다.
 """
-import os
-
 import pytest
 
-os.environ["DB_PATH"] = "test_e2e.db"
-
-from db import init_db, _conn
-
-init_db()
+from db import _conn
 
 import aifund
+
+pytestmark = pytest.mark.usefixtures("throwaway_db")   # 테스트마다 일회용 DB — import 때 DB_PATH를 바꾸지 않는다(#290)
 
 
 @pytest.fixture

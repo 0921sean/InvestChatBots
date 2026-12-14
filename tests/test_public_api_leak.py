@@ -6,20 +6,16 @@ UI는 그 필드를 오너 모달에서만 쓰는데 payload는 전원에게 나
 /api/positions·/api/portfolio도 SELECT * 그대로라 strategy·stop_price가 나갔고,
 stop_price + opened_at + 공개 OHLC면 비공개 상수가 거래 한 건으로 역산된다.
 """
-import os
-
 import pytest
 from fastapi.testclient import TestClient
 
-os.environ["DB_PATH"] = "test_e2e.db"
-
-from db import init_db, _conn
-
-init_db()
+from db import _conn
 
 from main import app, COOKIE_NAME, OWNER_TOKEN, _PRIVATE_POSITION_FIELDS
 
 client = TestClient(app)
+
+pytestmark = pytest.mark.usefixtures("throwaway_db")   # 테스트마다 일회용 DB — import 때 DB_PATH를 바꾸지 않는다(#290)
 
 
 @pytest.fixture

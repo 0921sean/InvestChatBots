@@ -4,14 +4,7 @@
 장 마감 중 TTL은 30분이라, 그 사이 매수한 종목은 다음 만료까지 계속 '—'였다.
 (시세 조회 자체는 마감 중에도 종가를 돌려준다 — 조회를 안 한 게 원인.)
 """
-import os
 from unittest.mock import patch
-
-os.environ["DB_PATH"] = "test_e2e.db"
-
-from db import init_db
-
-init_db()
 
 import main
 

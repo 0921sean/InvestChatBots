@@ -186,3 +186,19 @@ def test_default_db_is_not_the_live_db_file():
     assert path, "DB_PATH가 없으면 db._conn()이 작업 디렉터리의 라이브 DB 파일을 연다"
     assert os.path.abspath(path) != os.path.abspath("investchat.db")
     assert os.path.abspath(path) != os.path.join(_ROOT, "investchat.db")
+
+
+def test_collecting_test_files_does_not_change_db_path():
+    """테스트 파일이 import 때 `DB_PATH`를 바꾸면 수집만으로 다른 테스트의 DB가 달라진다(#290).
+    자기 DB가 필요한 테스트는 `throwaway_db` 픽스처나 `monkeypatch.setenv`로 받는다 — 둘 다 끝나면 되돌아간다."""
+    assert os.environ["DB_PATH"] == guard.SESSION_DB_PATH, \
+        "어떤 테스트 파일이 import 때 DB_PATH를 바꿨거나, 테스트가 바꾼 뒤 되돌리지 않았다"
+
+
+def test_throwaway_db_is_a_fresh_schema_only_file(throwaway_db):
+    import db
+    assert os.environ["DB_PATH"] == str(throwaway_db) != guard.SESSION_DB_PATH
+    assert os.path.realpath(os.path.dirname(throwaway_db)) != os.path.realpath(_ROOT)     # 작업 디렉터리에 남기지 않는다
+    with db._conn() as con:
+        assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0            # 스키마는 있고 행은 없다
+        assert con.execute("SELECT COUNT(*) FROM virtual_positions").fetchone()[0] == 0
