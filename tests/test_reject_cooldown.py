@@ -4,16 +4,13 @@
 두 사유는 같은 논지(엔진 단조·재인증 장벽·마진 개선)인데 LLM이 매번 다른 어휘로
 써서 텍스트 유사도는 0.19에 불과했다 — 그래서 사유 비교가 아니라 쿨다운으로 막는다.
 """
-import os
 from datetime import datetime, timedelta
 
 import pytest
 
-os.environ["DB_PATH"] = "test_e2e.db"
+from db import _conn, last_rejected_buy
 
-from db import init_db, _conn, last_rejected_buy
-
-init_db()
+pytestmark = pytest.mark.usefixtures("throwaway_db")   # 테스트마다 일회용 DB — import 때 DB_PATH를 바꾸지 않는다(#290)
 
 
 def _insert(code, account, status, decided_days_ago=None, reason="사유"):

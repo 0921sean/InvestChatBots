@@ -5,19 +5,14 @@
 /api/sub-cycle/measure가 무인증으로 노출돼 있었다(익명이 토큰 소각·pause 해제 가능).
 deny-by-default로 반전한 뒤 그 성질이 유지되는지 여기서 잠근다.
 """
-import os
-
+import pytest
 from fastapi.testclient import TestClient
-
-os.environ["DB_PATH"] = "test_e2e.db"
-
-from db import init_db
-
-init_db()
 
 from main import app, _MUTATING_METHODS, _PUBLIC_MUTATING_ROUTES
 
 client = TestClient(app)
+
+pytestmark = pytest.mark.usefixtures("throwaway_db")   # 테스트마다 일회용 DB — import 때 DB_PATH를 바꾸지 않는다(#290)
 
 
 def _mutating_routes():

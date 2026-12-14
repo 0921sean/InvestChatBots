@@ -31,35 +31,12 @@ jobs:
           DB_PATH: ci.db
         run: python -c "from db import init_db; init_db()"
 
-      - name: Run offline-safe tests
-        # 네트워크/API키 없이 도는 유닛 테스트만. 통합 테스트(test_fetchers,
-        # test_orchestrator 등)는 나중에 secrets 붙인 별도 워크플로우로 분리.
+      - name: Run tests
+        # tests/ 아래를 통째로 수집한다(#290) — 새 테스트 파일은 여기에 적지 않아도 CI에서 돈다.
+        # (전에는 파일 목록을 손으로 관리해, 목록에 빠진 테스트는 운영 Mac에서만 돌았다.)
+        # 외부 호출은 테스트가 목킹하고, 공통 가드(tests/conftest.py)가 LLM 실행·게이트 플래그·DB를 막는다.
+        # CI에서 못 도는 테스트는 여기서 빼지 말고 그 테스트에 조건을 단다(예: pytest.importorskip) —
+        # 파일별 진행과 건너뛴 이유(-rs)가 로그에 남아, 무엇이 돌았는지 로그로 확인할 수 있다.
         env:
           DB_PATH: ci.db
-        run: >
-          pytest -q
-          tests/test_db.py
-          tests/test_chat_queue.py
-          tests/test_output_schema.py
-          tests/test_chat_guardrail.py
-          tests/test_thesis_cache.py
-          tests/test_ranks.py
-          tests/test_aifund.py
-          tests/test_backtest.py
-          tests/test_macro_dash.py
-          tests/test_alloc_bot.py
-          tests/test_owner_guard.py
-          tests/test_public_api_leak.py
-          tests/test_price_refresh.py
-          tests/test_reject_cooldown.py
-          tests/test_server_hardening.py
-          tests/test_largecap_routing.py
-          tests/test_rule_accounts.py
-          tests/test_moat_bot.py
-          tests/test_rule_account_return.py
-          tests/test_dossier.py
-          tests/test_blog_recall.py
-          tests/test_watch_metrics.py
-          tests/test_conftest_guard.py
-          tests/test_feed_no_exit_numbers.py
-          tests/test_disk_watch.py
+        run: pytest tests -rs

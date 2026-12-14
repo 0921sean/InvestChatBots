@@ -20,6 +20,8 @@ def test_removed_bots_not_in_roster_but_profiles_kept():
     assert "빅픽처" not in prompts.AGENT_ORDER
 
 def test_earnings_bot_prompt_has_garp_keys():
+    import pytest
+    pytest.importorskip("strategy_private")      # 비공개 페르소나의 내용을 본다 — 그 모듈이 없는 CI·워크트리에서는 건너뛴다
     import prompts
     sys_txt = prompts.AGENT_PROFILES["실적왕"]["system"]
     for kw in ("PEG", "GARP", "판단 보류", "고성장"):

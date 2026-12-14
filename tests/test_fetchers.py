@@ -6,7 +6,8 @@ def test_fetch_market_data_returns_dict():
     mock_ticker = MagicMock()
     mock_ticker.fast_info.last_price = 19800.0
     mock_ticker.fast_info.previous_close = 20000.0
-    with patch("fetchers.yf.Ticker", return_value=mock_ticker):
+    with patch("fetchers.yf.Ticker", return_value=mock_ticker), \
+         patch.dict("sys.modules", {"pykrx": None}):      # 국내 종목 조회는 실제 KRX 호출 — import를 막아 그 블록을 건너뛴다(#290)
         result = fetch_market_data()
     assert "NASDAQ" in result
     assert result["NASDAQ"]["price"] == 19800.0

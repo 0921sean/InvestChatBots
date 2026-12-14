@@ -2,21 +2,17 @@
 
 셋 다 "값이 없으면 통과"류의 fail-open이거나 방어가 없던 자리다.
 """
-import os
-
 import pytest
 from fastapi.testclient import TestClient
 
-os.environ["DB_PATH"] = "test_e2e.db"
-
-from db import init_db, _conn, feedback_rate_limited
-
-init_db()
+from db import _conn, feedback_rate_limited
 
 import main
 from main import app
 
 client = TestClient(app)
+
+pytestmark = pytest.mark.usefixtures("throwaway_db")   # 테스트마다 일회용 DB — import 때 DB_PATH를 바꾸지 않는다(#290)
 
 
 # ── 피드백 레이트리밋: 쿠키를 안 보내면 무제한이던 문제 ──────────────

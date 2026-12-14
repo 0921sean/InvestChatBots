@@ -13,6 +13,7 @@ CI에는 CLI도 `.env`도 없으므로 (b)는 아무것도 바꾸지 않고, (a)
 반대 방향도 하나 막는다 — (c) `DB_PATH`가 없으면 기본 DB가 운영 디렉터리의 라이브 DB 파일이 된다.
 DB를 따로 지정하지 않은 테스트가 거기에 쓴다(워크데이 테스트의 하트비트 등 — 워치독이 읽는 값이다).
 `DB_PATH`가 없을 때만 일회용 DB를 물린다. CI처럼 이미 지정돼 있으면 건드리지 않는다.
+테스트 파일은 import 때 `DB_PATH`를 바꾸지 않는다 — 자기 DB가 필요하면 `throwaway_db` 픽스처로 받는다(#290).
 
 (d) 전략 수치(#297) — 사이징·돌파 하루 상한·타이밍 지표 기준은 미추적 비공개 모듈에만 있다.
 CI에는 그 모듈이 없어 룰이 꺼져 있고, 운영 Mac에는 실제 값이 있다. 모든 테스트에 같은 **시험값**을 넣어
@@ -67,6 +68,23 @@ if "DB_PATH" not in os.environ:
     os.environ["DB_PATH"] = os.path.join(_tmp_db_dir.name, "default.db")
     import db as _db
     _db.init_db()
+
+SESSION_DB_PATH = os.environ["DB_PATH"]      # 이 시점의 값 — 수집 중에 바뀌면 안 된다(가드 자가 테스트가 본다)
+
+
+@pytest.fixture
+def throwaway_db(tmp_path, monkeypatch):
+    """테스트마다 새로 만든 일회용 DB를 `DB_PATH`로 물린다(스키마 포함). 그 경로를 돌려준다(#290).
+
+    전에는 e2e·API 테스트 파일들이 import 때 `DB_PATH`를 작업 디렉터리의 파일로 전역 지정했다 —
+    수집만 해도 다른 테스트의 DB가 바뀌었고, 실행이 끝나면 그 파일이 남았다.
+    DB가 필요한 테스트 파일은 `pytestmark = pytest.mark.usefixtures("throwaway_db")`로 받는다.
+    """
+    path = tmp_path / "throwaway.db"
+    monkeypatch.setenv("DB_PATH", str(path))
+    import db
+    db.init_db()
+    return path
 
 
 # ── (d) 전략 수치는 시험값으로 고정 ───────────────────────────

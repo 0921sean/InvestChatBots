@@ -51,9 +51,16 @@ def test_get_closes_paginates_and_orders_oldest_first(monkeypatch):
     assert calls[1] == "cursor"                                   # 커서 전달
 
 
+class _NoTradingView:
+    """TradingView 대역 — 시세 없음. 아래 두 테스트가 실제 TradingView를 부르지 않게 한다(#290)."""
+    def __init__(self, **kw): pass
+    def get_analysis(self): raise Exception("no data")
+
+
 def test_fetch_stock_price_prefers_yfinance_over_toss(monkeypatch):
     # 우선순위: TradingView → yfinance → 토스(최종 폴백)
     import fetchers
+    monkeypatch.setattr(fetchers, "TA_Handler", _NoTradingView)
     monkeypatch.setattr(toss, "available", lambda: True)
     monkeypatch.setattr(toss, "get_price", lambda s: 111.0)
     monkeypatch.setattr(fetchers, "_yf_price", lambda s: (999.0, None))
@@ -62,6 +69,7 @@ def test_fetch_stock_price_prefers_yfinance_over_toss(monkeypatch):
 
 def test_fetch_stock_price_uses_toss_when_others_fail(monkeypatch):
     import fetchers
+    monkeypatch.setattr(fetchers, "TA_Handler", _NoTradingView)
     monkeypatch.setattr(toss, "available", lambda: True)
     monkeypatch.setattr(toss, "get_price", lambda s: 111.0)
     monkeypatch.setattr(fetchers, "_yf_price", lambda s: (None, None))    # yfinance 429 상황
