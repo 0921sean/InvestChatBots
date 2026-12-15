@@ -566,6 +566,7 @@ def _rule_exit_setup(monkeypatch, pos, last_close, rule=_TEST_EXIT_RULE):
     monkeypatch.setattr(aifund, "_narrate", lambda bot, c, model="rule": narrated.append(c))
     monkeypatch.setattr(db, "ensure_desk_accounts", lambda: None)
     monkeypatch.setattr(aifund, "_spy_uptrend", lambda: True)
+    monkeypatch.setattr(aifund, "stock_name", lambda c: c)          # 회사명 조회(네트워크) 차단 — 보유 점검 멘트가 부른다(#302)
     monkeypatch.setattr(db, "get_watchlist", lambda status="watching": [])
     monkeypatch.setattr(db, "get_open_positions", lambda *a, **k: [pos])
     monkeypatch.setattr(backtest, "_fetch", lambda codes, period="2y": {pos["code"]: {"close": [1, last_close]}})
@@ -1630,10 +1631,17 @@ def test_holdings_watch_review_news_frame_and_daily_guard(tmp_path, monkeypatch)
     assert db.get_open_positions(account="발굴주") == []
 
 
+def _no_blog_refetch(monkeypatch):
+    """짧은 글은 리더가 본문을 다시 받아 온다(실제 블로그 서버) — 테스트 글은 전부 짧다. 그 조회를 막는다(#302)."""
+    import blog_fetcher
+    monkeypatch.setattr(blog_fetcher, "_fetch_post_content", lambda blog_id, log_no: "")
+
+
 def _blog_sig_setup(tmp_path, monkeypatch, llm_out):
     import db, agents, fetchers
     monkeypatch.setenv("DB_PATH", str(tmp_path / "bs.db"))
     db.init_db(); db.ensure_desk_accounts()
+    _no_blog_refetch(monkeypatch)
     monkeypatch.setattr(aifund, "NEW_DESK_ENABLED", True)
     monkeypatch.setattr(aifund, "BLOG_SIGNAL_ENABLED", True)
     monkeypatch.setattr(aifund, "_blog_buys_date", None)
@@ -1809,6 +1817,7 @@ def test_old_post_never_buys(tmp_path, monkeypatch):
     import db, agents, fetchers, notifier, risk
     monkeypatch.setenv("DB_PATH", str(tmp_path / "st.db"))
     db.init_db(); db.ensure_desk_accounts()
+    _no_blog_refetch(monkeypatch)
     for attr, val in (("NEW_DESK_ENABLED", True), ("BLOG_SIGNAL_ENABLED", True),
                       ("BUY_APPROVAL_REQUIRED", False), ("_blog_buys_date", None), ("_blog_buys_count", 0)):
         monkeypatch.setattr(aifund, attr, val)
@@ -1833,6 +1842,7 @@ def test_m_buy_goes_to_approval_even_when_autonomous(tmp_path, monkeypatch):
     import db, agents, fetchers, notifier, risk
     monkeypatch.setenv("DB_PATH", str(tmp_path / "ma.db"))
     db.init_db(); db.ensure_desk_accounts()
+    _no_blog_refetch(monkeypatch)
     for attr, val in (("NEW_DESK_ENABLED", True), ("BLOG_SIGNAL_ENABLED", True),
                       ("BUY_APPROVAL_REQUIRED", False), ("_blog_buys_date", None), ("_blog_buys_count", 0)):
         monkeypatch.setattr(aifund, attr, val)
@@ -1860,6 +1870,7 @@ def test_blog_buy_cap_survives_restart(tmp_path, monkeypatch):
     import db, agents, fetchers, notifier, risk
     monkeypatch.setenv("DB_PATH", str(tmp_path / "cap.db"))
     db.init_db(); db.ensure_desk_accounts()
+    _no_blog_refetch(monkeypatch)
     monkeypatch.setattr(aifund, "NEW_DESK_ENABLED", True)
     monkeypatch.setattr(aifund, "BLOG_SIGNAL_ENABLED", True)
     monkeypatch.setattr(aifund, "BUY_APPROVAL_REQUIRED", False)
@@ -1890,6 +1901,7 @@ def test_blog_buy_entry_asof_post_date(tmp_path, monkeypatch):
     import db, agents, fetchers, notifier, risk
     monkeypatch.setenv("DB_PATH", str(tmp_path / "asof.db"))
     db.init_db(); db.ensure_desk_accounts()
+    _no_blog_refetch(monkeypatch)
     for attr, val in (("NEW_DESK_ENABLED", True), ("BLOG_SIGNAL_ENABLED", True),
                       ("BUY_APPROVAL_REQUIRED", False), ("_blog_buys_date", None), ("_blog_buys_count", 0)):
         monkeypatch.setattr(aifund, attr, val)
