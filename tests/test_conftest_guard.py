@@ -1,11 +1,15 @@
 """테스트 공통 가드(tests/conftest.py, #286) 자체 검증.
 
-가드가 조용히 망가지면 운영 Mac에서 다시 실제 LLM 호출·플래그 누수·라이브 DB 쓰기가 생긴다.
-여기서 가드의 세 가지 약속을 고정한다."""
+가드가 조용히 망가지면 운영 Mac에서 다시 실제 LLM 호출·플래그 누수·라이브 DB 쓰기가 생기고,
+어느 환경에서든 테스트가 다시 실제 시세·블로그 서버를 부른다(#302).
+여기서 가드의 약속을 고정한다."""
 import os
 import re
+import socket
 import subprocess
 import sys
+import tempfile
+import threading
 
 import pytest
 
@@ -202,3 +206,226 @@ def test_throwaway_db_is_a_fresh_schema_only_file(throwaway_db):
     with db._conn() as con:
         assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0            # 스키마는 있고 행은 없다
         assert con.execute("SELECT COUNT(*) FROM virtual_positions").fetchone()[0] == 0
+
+
+# ── (e) 외부 네트워크 차단 — 루프백만 허용 ──────────────────────
+# 가드가 뚫려도 실제 서버에 닿지 않게, 대상은 문서용 주소(192.0.2.1 — 어디로도 라우팅되지 않는다)와
+# 존재할 수 없는 이름(.invalid)만 쓴다.
+_DOC_IP, _NO_HOST = "192.0.2.1", "guard-test.invalid"
+
+
+def _tcp(method):
+    def call():
+        with socket.socket() as s:
+            s.settimeout(0.2)
+            getattr(s, method)((_DOC_IP, 9))
+    return call
+
+
+def _udp():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendto(b"x", (_DOC_IP, 9))
+
+
+def _urllib():
+    import urllib.request
+    urllib.request.urlopen(f"http://{_NO_HOST}/", timeout=0.2)
+
+
+def _requests():
+    import requests
+    requests.get(f"https://{_NO_HOST}/", timeout=0.2)
+
+
+def _httpx():
+    import httpx
+    httpx.get(f"https://{_NO_HOST}/", timeout=0.2)
+
+
+def _yfinance_session():
+    import yfinance._http                    # yfinance가 실제로 쓰는 세션 — curl_cffi가 있으면 libcurl로 나간다
+    yfinance._http.new_session().get(f"https://{_NO_HOST}/", timeout=0.2)
+
+
+def _grpc(module_name, factory):
+    def call():
+        module = pytest.importorskip(module_name)
+        args = (pytest.importorskip("grpc").ssl_channel_credentials(),) if factory == "secure_channel" else ()
+        getattr(module, factory)(f"{_DOC_IP}:9", *args)
+    return call
+
+
+_OUTBOUND = {
+    "connect": _tcp("connect"),
+    "connect_ex": _tcp("connect_ex"),
+    "udp-sendto": _udp,
+    "getaddrinfo": lambda: socket.getaddrinfo(_NO_HOST, 443),
+    "gethostbyname": lambda: socket.gethostbyname(_NO_HOST),
+    "gethostbyname_ex": lambda: socket.gethostbyname_ex(_NO_HOST),
+    "create_connection-name": lambda: socket.create_connection((_NO_HOST, 443), timeout=0.2),
+    "create_connection-ip": lambda: socket.create_connection((_DOC_IP, 443), timeout=0.2),
+    "urllib": _urllib,
+    "requests": _requests,
+    "httpx": _httpx,
+    "yfinance-session": _yfinance_session,
+    "grpc-secure": _grpc("grpc", "secure_channel"),
+    "grpc-insecure": _grpc("grpc", "insecure_channel"),
+    "grpc-aio-secure": _grpc("grpc.aio", "secure_channel"),
+    "grpc-aio-insecure": _grpc("grpc.aio", "insecure_channel"),
+}
+
+
+@pytest.mark.parametrize("call", list(_OUTBOUND.values()), ids=list(_OUTBOUND))
+def test_outbound_call_fails_immediately_even_inside_broad_except(call, network_guard):
+    # 앱 코드는 외부 조회를 `except Exception`으로 감싸고 빈 값으로 넘어간다 — 그래서 지금까지 아무도 몰랐다
+    def app_code():
+        try:
+            return call()
+        except Exception:
+            return "삼켜짐"
+    with pytest.raises(pytest.fail.Exception) as e:
+        app_code()
+    assert "목킹 안 된 외부 네트워크" in str(e.value)
+    assert len(network_guard) == 1 and "test_conftest_guard.py" in network_guard[0]    # 어디서 불렀는지 알려 준다
+    network_guard.clear()             # 이 테스트는 차단을 일부러 일으켰다 — 확인했으니 비운다
+
+
+def test_curl_layer_is_what_blocks_the_quote_client(network_guard):
+    # socket 층만으로는 시세 클라이언트를 못 막는다(libcurl은 socket을 거치지 않는다) — 막은 층이 libcurl 쪽인지 본다
+    pytest.importorskip("curl_cffi")
+    with pytest.raises(pytest.fail.Exception):
+        _yfinance_session()
+    assert network_guard[0].startswith("curl_cffi(libcurl)")
+    network_guard.clear()
+
+
+def test_block_inside_a_thread_is_a_plain_connection_error_and_recorded(network_guard):
+    # 스레드를 BaseException으로 죽이면 그 완료를 세며 기다리는 쪽이 영원히 멈춘다(시세 일괄 조회가 그렇게 짜여 있다).
+    # 스레드 안에서는 평범한 연결 오류로 돌려주고, 기록을 남겨 테스트가 끝날 때 잡는다.
+    seen = []
+
+    def worker():
+        try:
+            socket.create_connection((_NO_HOST, 443), timeout=0.2)
+        except Exception as e:
+            seen.append(e)
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join()
+    assert len(seen) == 1 and isinstance(seen[0], ConnectionError)
+    assert len(network_guard) == 1 and _NO_HOST in network_guard[0]
+    network_guard.clear()
+
+
+def test_loopback_is_allowed(network_guard):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        for host in ("127.0.0.1", "localhost"):                  # 실제로 붙는다
+            socket.create_connection((host, port), timeout=2).close()
+        with socket.socket() as s:
+            assert s.connect_ex(("127.0.0.1", port)) == 0
+    assert socket.gethostbyname("localhost") and socket.getaddrinfo("::1", 80) and socket.getaddrinfo(None, 80)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendto(b"x", ("127.0.0.1", 9))
+    assert network_guard == []
+
+
+def test_unix_sockets_are_not_network(network_guard):
+    # 주소가 (호스트, 포트)가 아닌 소켓은 가드가 들여다보지 않는다 — 같은 기계 안의 통신이다
+    with tempfile.TemporaryDirectory(prefix="g") as short_dir:   # 유닉스 소켓 경로는 길이 제한이 있다(tmp_path는 길다)
+        path = os.path.join(short_dir, "s")
+        with socket.socket(socket.AF_UNIX) as server, socket.socket(socket.AF_UNIX) as client:
+            server.bind(path)
+            server.listen(1)
+            client.connect(path)
+    assert network_guard == []
+
+
+def test_network_guard_survives_monkeypatch_undo(monkeypatch, network_guard):
+    monkeypatch.undo()                                           # 테스트가 자기 패치를 전부 되돌려도 가드는 남는다
+    with pytest.raises(pytest.fail.Exception):
+        socket.getaddrinfo(_NO_HOST, 443)
+    network_guard.clear()
+
+
+def test_network_guard_end_to_end_in_inner_pytest_run(pytester, network_guard):
+    """같은 conftest로 내부 pytest를 돌려 결과로 확인한다 — 누가 실패하고, 그 실패가 어느 테스트에 붙는지."""
+    with open(guard.__file__, encoding="utf-8") as f:
+        pytester.makeconftest(f.read())
+    pytester.makepyfile("""
+        import _thread
+        import socket
+        import sys
+        import threading
+        import time
+
+        def fetch():                                  # 앱의 외부 조회 자리 — 실패를 삼키고 빈 값을 돌려준다
+            try:
+                return socket.getaddrinfo("guard-test.invalid", 443)
+            except Exception:
+                return []
+
+        def later(fn):
+            threading.Thread(target=lambda: (time.sleep(0.2), fn())).start()
+
+        def test_unmocked_in_main_thread():
+            fetch()
+
+        def test_swallowed_by_bare_except():
+            try:
+                fetch()
+            except BaseException:
+                pass
+
+        def test_swallowed_in_thread():
+            thread = threading.Thread(target=fetch)
+            thread.start()
+            thread.join()
+
+        def test_thread_outlives_the_test_body():
+            later(fetch)
+
+        def test_next_test_is_clean():
+            pass
+
+        def test_body_fails_downstream_of_a_blocked_thread():
+            got = []
+            thread = threading.Thread(target=lambda: got.extend(fetch()))
+            thread.start()
+            thread.join()
+            assert got, "빈 결과"
+
+        def test_late_thread_still_sees_the_mock(monkeypatch):
+            monkeypatch.setattr(sys.modules[__name__], "fetch", lambda: [])
+            later(lambda: fetch())
+
+        def test_thread_made_outside_threading_does_not_break_teardown():
+            seen = threading.Event()
+            _thread.start_new_thread(lambda: (threading.current_thread(), seen.set(), time.sleep(0.5)), ())
+            assert seen.wait(2)
+
+        def test_loopback():
+            with socket.create_server(("127.0.0.1", 0)) as server:
+                socket.create_connection(server.getsockname(), timeout=2).close()
+    """)
+    outer = (socket.socket.__dict__["connect"], socket.getaddrinfo)
+    result = pytester.runpytest_inprocess("-p", "no:cacheprovider")
+    #   메인 스레드에서 그냥 부름                → failed (정리 단계에서 한 번 더 보고하지 않는다)
+    #   삼켜짐: bare except · 스레드 · 늦은 스레드   → passed(본문) + error
+    #   스레드 안에서 막히고 본문은 다른 이유로 실패  → failed + error (원인은 정리 단계 쪽에 있다)
+    #   나머지 4건                              → passed
+    result.assert_outcomes(passed=7, failed=2, errors=4)
+    out = result.stdout.str()
+    for name in ("test_swallowed_by_bare_except", "test_swallowed_in_thread", "test_thread_outlives_the_test_body",
+                 "test_body_fails_downstream_of_a_blocked_thread"):
+        assert f"ERROR at teardown of {name} " in out, name
+    for name in ("test_unmocked_in_main_thread",      # 같은 실패를 두 번 보고하지 않는다
+                 "test_next_test_is_clean",           # 늦은 스레드의 기록이 다음 테스트로 넘어가지 않는다
+                 "test_late_thread_still_sees_the_mock"):   # 기다리는 동안 목킹이 살아 있다
+        assert f"teardown of {name} " not in out, name
+    assert "getaddrinfo guard-test.invalid" in out               # 무엇을 부르려 했는지 나온다
+    # 내부 실행이 끝나면 바깥 실행의 가드로 되돌아온다(겹쳐 쌓이지도, 풀리지도 않는다)
+    assert (socket.socket.__dict__["connect"], socket.getaddrinfo) == outer
+    with pytest.raises(pytest.fail.Exception):
+        socket.getaddrinfo(_NO_HOST, 443)
+    network_guard.clear()
