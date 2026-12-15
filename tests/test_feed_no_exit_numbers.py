@@ -57,6 +57,7 @@ def _execute_setup(monkeypatch, pos, last_close):
     monkeypatch.setattr(aifund, "_narrate", lambda bot, c, model="rule": out["feed"].append(c))
     monkeypatch.setattr(aifund, "_notify_trade", lambda *a, reason="", **k: out["owner"].append(reason))
     monkeypatch.setattr(aifund, "_spy_uptrend", lambda: True)
+    monkeypatch.setattr(aifund, "stock_name", lambda c: c)          # 회사명 조회(네트워크) 차단(#302)
     monkeypatch.setattr(db, "ensure_desk_accounts", lambda: None)
     monkeypatch.setattr(db, "get_watchlist", lambda status="watching": [])
     monkeypatch.setattr(db, "get_open_positions", lambda *a, **k: [pos])

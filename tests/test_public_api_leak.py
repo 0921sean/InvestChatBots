@@ -19,8 +19,11 @@ pytestmark = pytest.mark.usefixtures("throwaway_db")   # 테스트마다 일회�
 
 
 @pytest.fixture
-def open_position():
+def open_position(monkeypatch):
     """비공개 필드가 채워진 열린 포지션 1건 — 없으면 유출 테스트가 헛돈다."""
+    import main
+    # 열린 포지션이 있으면 포트폴리오 응답이 백그라운드 스레드로 시세를 갱신한다(네트워크) — 그 조회를 막는다(#302)
+    monkeypatch.setattr(main, "_ensure_prices", lambda positions: None)
     with _conn() as con:
         cur = con.execute(
             """INSERT INTO virtual_positions
