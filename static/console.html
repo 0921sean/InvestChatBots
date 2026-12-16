@@ -347,7 +347,8 @@ async function loadVisits() {
   try {
     const r = await fetch('/api/admin/visits?days=30', { credentials: 'same-origin' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = (await r.json()).verified || {};
+    const j = await r.json();
+    const d = j.verified || {};
     const t = d.totals || {};
     // by_day는 최신순(DESC)이고 방문 없는 날은 행 자체가 없다.
     // 최근 14일을 날짜축으로 깔고 채운다 — 아무도 안 온 날도 보여야 추이가 안 왜곡됨.
@@ -380,6 +381,10 @@ async function loadVisits() {
     const coh = (d.cohorts || []).slice(0, 7).map(x =>
       `<div class="row"><span class="d">${esc((x.cohort || '').slice(5))}</span>` +
       `<span class="n" style="min-width:auto">신규 ${x.cohort_size || 0} → D1 ${x.d1 || 0} · D7 ${x.d7 || 0}</span></div>`).join('');
+    // 메일 열람(#304) — 발송 ID 기준. 같은 ID의 재열람은 횟수로만 더해진다
+    const mail = ((j.mail_opens || {}).by_day || []).slice(0, 7).map(x =>
+      `<div class="row"><span class="d">${esc((x.day || '').slice(5))}</span>` +
+      `<span class="n" style="min-width:auto">열린 발송 ${x.dispatches || 0} · 열람 ${x.opens || 0}회</span></div>`).join('');
     el.innerHTML =
       `<div class="kpis">
          <div class="kpi"><div class="n">${t.unique_visitors ?? 0}</div><div class="l">고유 방문자</div></div>
@@ -391,7 +396,8 @@ async function loadVisits() {
        ${src ? `<div class="ptitle">유입 출처</div><div class="rows">${src}</div>` : ''}
        ${est ? `<div class="ptitle">유입 출처 — 추정 포함 (태그 없이 온 방문을 유입 정보로 보조 분류)</div><div class="rows">${est}</div>` : ''}
        ${coh ? `<div class="ptitle">재방문 코호트 — 관전 후 다시 오나? (전체 D1 ${(d.retention||{}).d1_rate ?? 0}% · D7 ${(d.retention||{}).d7_rate ?? 0}%)</div><div class="rows">${coh}</div>` : ''}
-       <div class="ptitle">재방문 코호트 — 인앱 / 일반 브라우저 (성숙 코호트 기준)</div><div class="rows">${split}</div>`;
+       <div class="ptitle">재방문 코호트 — 인앱 / 일반 브라우저 (성숙 코호트 기준)</div><div class="rows">${split}</div>
+       ${mail ? `<div class="ptitle">메일 열람 — 처음 열린 날 기준 (이미지를 막는 메일 앱은 안 잡힌다)</div><div class="rows">${mail}</div>` : ''}`;
   } catch (e) { el.innerHTML = `<div class="empty">불러오지 못함: ${esc(e.message)}</div>`; }
 }
 

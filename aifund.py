@@ -1678,6 +1678,7 @@ def _watch_block() -> list:
     dm = m["dwell_median"]
     by_app = m["retention_by_app"]
     users = [f"{db.EVENT_LABELS[e]} {m['event_users'][e]}" for e in db.EVENT_NAMES if m["event_users"].get(e)]
+    mo = m["mail_opens"]                           # 메일 열람(#304) — 발송 ID 기준, 같은 ID의 재열람은 횟수로만
     return ["", f"■ 관전 지표 ({m['start'][5:]}~{m['end'][5:]} · 오너 전용)",
             f"방문자 {m['uv']}명 · 신규 {m['new_uv']} · 재방문 {m['returning_uv']}",
             f"재방문 코호트(최근 30일 중 성숙분): {_ret(m['retention'])}",
@@ -1685,7 +1686,9 @@ def _watch_block() -> list:
             f"  일반 {_ret(by_app['browser'])}",
             "출처 상위(추정 포함): " + (" · ".join(f"{s} {n}" for s, n in m["sources"]) or "—"),
             (f"체류 중앙값 {dm // 60}분 {dm % 60}초 ({m['dwell_n']}건)" if dm is not None else "체류: 측정 없음"),
-            "이벤트별 사용자: " + (" · ".join(users) or "—")]
+            "이벤트별 사용자: " + (" · ".join(users) or "—"),
+            (f"메일 열람: 열린 발송 {mo['dispatches']}건 · 열람 {mo['opens']}회" if mo["dispatches"]
+             else "메일 열람: 기록 없음")]
 
 
 def run_weekly_report():

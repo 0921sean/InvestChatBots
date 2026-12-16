@@ -463,9 +463,30 @@ def api_event(request: Request, e: str = "", v: int = 0):
 @app.get("/r/{dispatch_id}")
 def mail_redirect(dispatch_id: str, h: str = ""):
     """메일 링크용 리다이렉트(#281) — /r/{발송 ID}?h={훅 유형} → /?s=mail_{훅 유형}. h가 없으면 /?s=mail.
-    목적지는 항상 이 사이트의 '/'다 — 받은 값은 출처 태그로만 쓰고 주소로 쓰지 않는다(오픈 리다이렉트 방지)."""
-    from db import _normalize_source
-    return RedirectResponse("/?s=" + _normalize_source("mail_" + h).rstrip("_"), status_code=302)
+    목적지는 항상 이 사이트의 '/'다 — 받은 값은 출처 태그로만 쓰고 주소로 쓰지 않는다(오픈 리다이렉트 방지).
+    h는 허용 목록(mail_links.MAIL_HOOKS)에 있을 때만 태그가 된다 — 목록 밖 값은 버리고 /?s=mail(#304)."""
+    from mail_links import MAIL_HOOKS
+    return RedirectResponse("/?s=mail" + (f"_{h}" if h in MAIL_HOOKS else ""), status_code=302)
+
+
+# 1x1 투명 GIF(43바이트) — 메일 열람 픽셀의 응답 본문
+_PIXEL_GIF = (b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
+              b"!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
+
+
+@app.get("/o/{dispatch_id}.gif")
+def mail_open_pixel(dispatch_id: str, request: Request):
+    """메일 열람 픽셀(#304) — /o/{발송 ID}.gif. 열람을 기록하고 1x1 투명 GIF를 돌려준다.
+    응답은 언제나 같은 이미지다 — 기록 여부·집계를 싣지 않는다(열람 집계는 오너 화면 전용).
+    GET이지만 쓰는 경로다(메일의 이미지 요청은 GET뿐) — 형식 검증·상한은 log_mail_open이 한다."""
+    try:
+        if not is_owner(request):
+            from db import log_mail_open
+            log_mail_open(dispatch_id, request.headers.get("user-agent", ""))
+    except Exception as e:
+        logger.debug(f"mail open 기록 실패: {e}")
+    return Response(content=_PIXEL_GIF, media_type="image/gif",
+                    headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"})
 
 
 def _cipher_agent_names(rows):
@@ -1576,10 +1597,11 @@ def api_admin_visits(request: Request, days: int = 30):
     """방문 통계 (owner-only) — 출처별 / 일자별 / 총합."""
     if not is_owner(request):
         raise HTTPException(403, "owner only")
-    from db import get_visit_stats
+    from db import get_visit_stats, get_mail_open_stats
     return {
         "verified": get_visit_stats(days=days, verified_only=True),   # JS 실방문
         "all": get_visit_stats(days=days, verified_only=False),       # 구 방식(UA필터)
+        "mail_opens": get_mail_open_stats(days=days),                 # 메일 열람(#304) — 발송 ID 기준
     }
 
 
