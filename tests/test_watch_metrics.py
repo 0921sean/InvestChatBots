@@ -337,9 +337,10 @@ def test_event_beacon_response_is_bare():
     ("/r/a1b2c3d4?h=trade_buy", "/?s=mail_trade_buy"),
     ("/r/a1b2c3d4", "/?s=mail"),
     ("/r/a1b2c3d4?h=", "/?s=mail"),
-    ("/r/a1b2c3d4?h=Trade Buy!", "/?s=mail_tradebuy"),
-    ("/r/a1b2c3d4?h=//evil.example.com", "/?s=mail_evilexamplecom"),      # 외부로는 절대 안 보낸다
-    ("/r/a1b2c3d4?h=%3Cscript%3E", "/?s=mail_script"),
+    # 허용 목록 밖 값은 태그로 쓰지 않는다(#304) — 전에는 정규화만 거쳐 임의 태그가 됐다
+    ("/r/a1b2c3d4?h=Trade Buy!", "/?s=mail"),
+    ("/r/a1b2c3d4?h=//evil.example.com", "/?s=mail"),                     # 외부로는 절대 안 보낸다
+    ("/r/a1b2c3d4?h=%3Cscript%3E", "/?s=mail"),
     ("/r/a1b2c3d4?h=!!!", "/?s=mail"),
 ])
 def test_mail_redirect_goes_only_to_site_root(url, expected):
