@@ -281,7 +281,8 @@ def test_weekly_block_failure_does_not_break_report(monkeypatch):
 
 # ── 공개 미노출 (deny-by-default) ─────────────────────────
 _LEAK_MARKERS = ("zzleak281", "관전 지표", "retention_by_app", "by_est_source", "est_source",
-                 "cohort_size", "d1_rate", "event_users", "dwell_median")
+                 "cohort_size", "d1_rate", "event_users", "dwell_median",
+                 "zzleak304", "mail_opens", "메일 열람")                  # 메일 열람 집계(#304)
 _OWNER_METRIC_ROUTES = ("/api/weekly-report", "/api/admin/visits")
 
 
@@ -293,13 +294,16 @@ def test_no_anonymous_response_carries_watch_metrics(monkeypatch):
     _visit("leak1", 2, UA_IG, source="zzleak281"); _visit("leak1", 1, UA_IG, source="zzleak281")
     db.backfill_visit_attr()
     _event("leak1", "more", 1); _event("leak1", "dwell", 1, 33)
-    db.save_weekly_report("2026-12-05", "■ 관전 지표 (zzleak281)\n방문자 1명")
+    db.log_mail_open("zzleak304", UA)
+    db.save_weekly_report("2026-12-05", "■ 관전 지표 (zzleak281)\n방문자 1명\n메일 열람: 열린 발송 1건 · 열람 1회")
 
     # 대조군: 오너에게는 실제로 실린다 — 데이터가 비어 헛도는 테스트가 아니다
     owner = {COOKIE_NAME: OWNER_TOKEN}
-    assert "zzleak281" in client.get("/api/weekly-report", cookies=owner).text
+    owner_report = client.get("/api/weekly-report", cookies=owner).text
+    assert "zzleak281" in owner_report and "메일 열람" in owner_report
     owner_visits = client.get("/api/admin/visits", cookies=owner).text
     assert "zzleak281" in owner_visits and "retention_by_app" in owner_visits
+    assert '"mail_opens":{"dispatches":1' in owner_visits
     for path in _OWNER_METRIC_ROUTES:
         assert client.get(path).status_code == 403, f"{path}가 익명에게 열려 있다"
 

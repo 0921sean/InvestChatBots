@@ -1002,6 +1002,14 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_visit_event_ts ON visit_event(ts);
         CREATE INDEX IF NOT EXISTS idx_visit_event_visitor ON visit_event(visitor_id, ts);
+        -- 메일 열람(#304) — 발송 ID당 한 행. 같은 ID가 다시 열리면 횟수와 마지막 시각만 고친다(행이 늘지 않는다)
+        CREATE TABLE IF NOT EXISTS mail_open (
+            dispatch_id TEXT PRIMARY KEY,
+            opens INTEGER DEFAULT 1,                     -- 픽셀이 불린 횟수(재열람·메일 앱의 재요청 포함)
+            ts DATETIME DEFAULT CURRENT_TIMESTAMP,       -- 처음 열린 시각
+            last_ts DATETIME DEFAULT CURRENT_TIMESTAMP   -- 마지막으로 열린 시각
+        );
+        CREATE INDEX IF NOT EXISTS idx_mail_open_ts ON mail_open(ts);
         CREATE TABLE IF NOT EXISTS daily_analysis_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             date TEXT NOT NULL,
@@ -2109,6 +2117,44 @@ def log_event(visitor_id: str | None, event: str, value=None, user_agent: str = 
         return True
 
 
+# ── 메일 열람 (#304) ───────────────────────────────────────
+MAIL_OPEN_DAILY_NEW_CAP = 1000   # 24시간에 새로 생길 수 있는 발송 ID 행 수 — 공개 쓰기 경로라 상한을 둔다
+
+
+def log_mail_open(dispatch_id: str, user_agent: str = "") -> bool:
+    """메일 열람 1건 기록. 발송 ID당 한 행 — 처음이면 행을 만들고, 다시 열리면 횟수와 마지막 시각만 고친다.
+    봇 UA 제외 규칙은 log_visit과 같다(오너 제외는 라우트에서). 형식에 안 맞는 ID와, 새 ID가 하루 상한을
+    넘은 경우는 기록하지 않는다(이미 있는 ID의 재열람은 상한과 무관). 기록했으면 True."""
+    from mail_links import valid_dispatch_id
+    if _is_bot_ua(user_agent) or not valid_dispatch_id(dispatch_id):
+        return False
+    with _conn() as con:
+        if con.execute("UPDATE mail_open SET opens = opens + 1, last_ts = CURRENT_TIMESTAMP WHERE dispatch_id=?",
+                       (dispatch_id,)).rowcount:
+            return True
+        n = con.execute("SELECT COUNT(*) FROM mail_open WHERE ts > datetime('now','-1 day')").fetchone()[0]
+        if n >= MAIL_OPEN_DAILY_NEW_CAP:
+            return False
+        con.execute("INSERT INTO mail_open (dispatch_id) VALUES (?)", (dispatch_id,))
+        return True
+
+
+def get_mail_open_stats(days: int = 30) -> dict:
+    """메일 열람 집계(#304) — 최근 days일에 처음 열린 발송 수(dispatches)와 그 열람 횟수 합(opens), 날짜별(KST).
+    날짜는 처음 열린 날 기준이다 — 다음 날 다시 열어도 첫날에 더해진다. 발송 ID 자체는 싣지 않는다.
+    ⚠️ 방문 통계와 같은 내부 백오피스다 — 오너 전용 응답에만 싣는다."""
+    with _conn() as con:
+        rows = con.execute("""
+            SELECT date(ts,'+9 hours') AS day, COUNT(*), SUM(opens)
+            FROM mail_open
+            WHERE date(ts,'+9 hours') >= date('now','+9 hours','-' || ? || ' day')
+            GROUP BY day ORDER BY day DESC
+        """, (days,)).fetchall()
+    by_day = [{"day": d, "dispatches": n, "opens": o} for d, n, o in rows]
+    return {"dispatches": sum(r["dispatches"] for r in by_day),
+            "opens": sum(r["opens"] for r in by_day), "by_day": by_day}
+
+
 def get_watch_metrics(days: int = 7) -> dict:
     """주간 '관전 지표'(#281) — 어제까지 꽉 찬 days일의 방문·출처·체류·이벤트 + 성숙 코호트 재방문율.
     JS 실방문·봇 제외 기준. ⚠️ 방문 통계는 내부 백오피스다 — 오너 전용 응답에만 싣는다."""
@@ -2147,6 +2193,8 @@ def get_watch_metrics(days: int = 7) -> dict:
             WHERE event='dwell' AND {win}
             GROUP BY visitor_id, date(ts,'+9 hours')
         """, (days,)).fetchall()]
+        mail_open = con.execute(f"SELECT COUNT(*), COALESCE(SUM(opens), 0) FROM mail_open WHERE {win}",
+                                (days,)).fetchone()
     stats = get_visit_stats(days=30)
     return {
         "start": start, "end": end,
@@ -2155,6 +2203,7 @@ def get_watch_metrics(days: int = 7) -> dict:
         "dwell_median": round(statistics.median(dwell)) if dwell else None,   # 방문자·일 단위 합의 중앙값(초)
         "dwell_n": len(dwell),
         "event_users": event_users,
+        "mail_opens": {"dispatches": mail_open[0], "opens": mail_open[1]},   # 창 안에 처음 열린 발송 수 · 그 열람 횟수 합(#304)
         "retention": stats["retention"],                  # 최근 30일 코호트 중 성숙분
         "retention_by_app": stats["retention_by_app"],
     }
