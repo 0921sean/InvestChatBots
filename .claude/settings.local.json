@@ -13,8 +13,7 @@
       "Bash(gh pr *)",
       "Bash(gh run *)",
       "Bash(git push *)",
-      "Bash(git fetch *)",
-      "Bash(pkill -f \"uvicorn main:app\")"
+      "Bash(git fetch *)"
     ]
   },
   "hooks": {
