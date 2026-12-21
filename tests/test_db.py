@@ -217,3 +217,10 @@ def test_restructure_realized_separated():
     rs = get_restructure_realized("발굴주")
     assert rs["count"] == 2 and rs["wins"] == 1            # RSA(+)·RSB(−)만, OPA는 운용
     assert abs(rs["pnl"] - (200_000 - 100_000)) < 1
+
+
+def test_active_accounts_share_one_seed():
+    """가동 중인 계좌는 시드가 전부 5,000만으로 같다(#309). 은퇴 계좌는 대상 아님."""
+    import db
+    active = set(db.DESK_ACCOUNTS) | set(db.RULE_ACCOUNT_FLAGS)
+    assert {db.ACCT_SEED[a] for a in active} == {50_000_000}

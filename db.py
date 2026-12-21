@@ -24,7 +24,7 @@ EXPERIMENTAL_ACCOUNTS = ("반전봇",)       # 실험 규칙봇(#236) — 공개
 RETIRED_ACCOUNTS = ("Q지수",)            # 은퇴(기록 보존)
 DESK_SEED = 50_000_000                 # 데스크당 가상 5,000만
 Q_INDEX_SEED = 10_000_000              # Q 지수 스윙 소액 계좌(1,000만) — 봇 개성 실험
-REVERSAL_SEED = 10_000_000             # 실험 계좌 시드(#236)
+REVERSAL_SEED = DESK_SEED              # 규칙봇 계좌 시드 — 가동 계좌는 전부 5,000만으로 통일(#309)
 ACCT_SEED = {"대형주": DESK_SEED, "발굴주": DESK_SEED, "Q지수": Q_INDEX_SEED,
              "반전봇": REVERSAL_SEED, "해자봇": REVERSAL_SEED,   # 해자봇은 반전봇과 같은 시드(#269)
              "자산배분": REVERSAL_SEED}                           # 자산배분 계좌도 같은 시드(#278)
@@ -62,7 +62,7 @@ def ensure_fund_accounts():
 
 
 def ensure_reversal_account():
-    """반전봇 계좌(1,000만)를 시드(INSERT OR IGNORE). 멱등·기존 계좌 무영향. (#236)"""
+    """반전봇 계좌를 시드(INSERT OR IGNORE). 멱등·기존 계좌 무영향. (#236)"""
     with _conn() as con:
         con.execute("INSERT OR IGNORE INTO shared_portfolio (id, balance) VALUES (?, ?)",
                     (_ACCT_ID["반전봇"], ACCT_SEED["반전봇"]))
