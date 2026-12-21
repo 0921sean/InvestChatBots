@@ -4,7 +4,7 @@ import types
 
 import pytest
 
-CAP = 10_000_000
+CAP = 50_000_000
 
 
 def _fake_rules(log_path):

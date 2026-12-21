@@ -103,10 +103,10 @@ def test_daily_review_buys_within_limits_once_a_day(env):
     assert res["actions"] == 2                                               # max_actions=2 — 세 번째는 다음 기회에
     pos = {p["code"]: p for p in env.db.get_open_positions(account="자산배분")}
     assert set(pos) == {"BONDX", "111111"}
-    assert pos["BONDX"]["amount"] == 300_000 and pos["BONDX"]["market"] == "US"      # 10% 요청 → 1회 한도 3%
-    assert pos["111111"]["amount"] == 200_000 and pos["111111"]["market"] == "KRX"   # 국내 수단은 .KS 시세로 체결
+    assert pos["BONDX"]["amount"] == 1_500_000 and pos["BONDX"]["market"] == "US"      # 10% 요청 → 1회 한도 3%
+    assert pos["111111"]["amount"] == 1_000_000 and pos["111111"]["market"] == "KRX"   # 국내 수단은 .KS 시세로 체결
     assert pos["111111"]["entry_price"] == 20000.0
-    assert env.db.get_shared_portfolio("자산배분")["balance"] == 9_500_000
+    assert env.db.get_shared_portfolio("자산배분")["balance"] == 47_500_000
     assert len(env.calls) == 1 and env.calls[0]["system"] == RULES.PLAYBOOK
     assert "[담을 수 있는 수단" in env.calls[0]["user"] and "[거시 대시보드" in env.calls[0]["user"]
     assert "오늘이 이 계좌의 첫 점검" in env.calls[0]["user"]
@@ -130,7 +130,7 @@ def test_sells_run_before_buys_and_split_across_lots(env):
     env.bot.daily_review(force=True)
     pos = env.db.get_open_positions(account="자산배분")
     bond = [p for p in pos if p["code"] == "BONDX"]
-    assert [p["amount"] for p in bond] == [150_000, 150_000]                 # 6% 중 3%p 매도 → 단위마다 절반
+    assert [p["amount"] for p in bond] == [750_000, 750_000]                 # 6% 중 3%p 매도 → 단위마다 절반
     assert any(p["code"] == "METAL" for p in pos)
     journal = json.loads(env.db.get_ops_state("alloc_journal"))
     assert journal[-1]["done"] == ["매도 BONDX 3.0%", "매수 METAL 2.0%"]     # 매도가 먼저
